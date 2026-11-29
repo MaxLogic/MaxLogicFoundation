@@ -348,12 +348,13 @@ end;
 
 procedure TRichIniLine.ClearOwnedComments;
 var
-  lComment: TRichIniCommentLine;
+  i: Integer;
 begin
   if fOwnedComments = nil then
     Exit;
-  for lComment in fOwnedComments do
-    lComment.OwnerLine := nil;
+  // Indexed: a for-in enumerator is a heap object, and teardown must not allocate.
+  for i := 0 to fOwnedComments.Count - 1 do
+    fOwnedComments[i].OwnerLine := nil;
   fOwnedComments.Clear;
 end;
 
@@ -505,11 +506,14 @@ end;
 
 destructor TRichIniFile.Destroy;
 begin
-  DetachAllComments;
-  fSectionMap.Free;
-  fSections.Free;
-  fLines.Free;
-  inherited;
+  try
+    DetachAllComments;
+  finally
+    fSectionMap.Free;
+    fSections.Free;
+    fLines.Free;
+    inherited;
+  end;
 end;
 
 procedure TRichIniFile.AddLineToDocument(aLine: TRichIniLine);
@@ -724,15 +728,16 @@ end;
 
 procedure TRichIniFile.DetachAllComments;
 var
-  lLine: TRichIniLine;
+  i: Integer;
 begin
   // fLines owns every line and frees them in document order, so a comment is freed before the
   // line that lists it. We drop those non-owning links while every line is still alive; otherwise
   // the owner's destructor writes into the freed comment (MLF-041).
   if fLines = nil then
     Exit;
-  for lLine in fLines do
-    lLine.ClearOwnedComments;
+  // Indexed for the same reason as ClearOwnedComments: no allocation during teardown.
+  for i := 0 to fLines.Count - 1 do
+    fLines[i].ClearOwnedComments;
 end;
 
 procedure TRichIniFile.ClearDocument;
@@ -1814,6 +1819,14 @@ begin
             DeleteKeyLineInstance(TRichIniKeyLine(lLine))
           else
           begin
+            // Detach before freeing, as ConsolidateSection and PurgeComments do: the owner of
+            // a comment can be a later key of this section or a surviving header (MLF-041).
+            if lLine.Kind = lkComment then
+            begin
+              if (lLine is TRichIniCommentLine) and (TRichIniCommentLine(lLine).OwnerLine <> nil) then
+                TRichIniCommentLine(lLine).OwnerLine.DetachComment(TRichIniCommentLine(lLine));
+            end else
+              lLine.ClearOwnedComments;
             fLines.Remove(lLine);
             fDirty := True;
           end;

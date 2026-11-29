@@ -58,6 +58,9 @@ type
     [Test] procedure DeleteKey_AttachToPrev_RemovesOwnedComment;
     [Test] procedure WriteComment_UsesFirstConfiguredPrefix;
     [Test] procedure DestroyAndReload_DoNotWriteIntoFreedCommentLines;
+    [Test] procedure EraseSection_CommentErasedBeforeItsOwner_NoWriteAfterFree;
+    [Test] procedure EraseSection_CommentOwnedBySurvivingHeader_NoWriteAfterFree;
+    [Test] procedure Free_DoesNotAllocate;
   end;
 
 implementation
@@ -1403,6 +1406,95 @@ begin
   Assert.IsFalse(lReport.CapacityExceeded, lReport.Describe);
   Assert.IsTrue(lReport.QuarantinedBlocks > 0, lReport.Describe);
   Assert.AreEqual(0, lReport.ModifiedBlocks, lReport.Describe);
+end;
+
+procedure TRichIniFilesTests.EraseSection_CommentErasedBeforeItsOwner_NoWriteAfterFree;
+const
+  cText = '[A]' + sLineBreak + '; owned by k' + sLineBreak + 'k=1' + sLineBreak + '[B]' + sLineBreak +
+    'x=2' + sLineBreak;
+var
+  lFile: TRichIniFile;
+  lValue, lErased: string;
+  lReport: TFreedMemoryWriteReport;
+begin
+  // MLF-041: erasing [A] frees the comment before its owner key k; detaching it from k
+  // afterwards must not write into the freed comment.
+  BeginFreedMemoryWriteDetection;
+  try
+    lFile := TRichIniFile.Create('', DefaultRichIniOptions);
+    try
+      lFile.LoadFromText(cText, TEncoding.UTF8, False);
+      lFile.EraseSection('A');
+      lErased := lFile.ReadString('A', 'k', 'erased');
+      lValue := lFile.ReadString('B', 'x', '');
+    finally
+      lFile.Free;
+    end;
+  finally
+    lReport := EndFreedMemoryWriteDetection;
+  end;
+  Assert.AreEqual('erased', lErased);
+  Assert.AreEqual('2', lValue);
+  Assert.IsFalse(lReport.CapacityExceeded, lReport.Describe);
+  Assert.AreEqual(0, lReport.ModifiedBlocks, lReport.Describe);
+end;
+
+procedure TRichIniFilesTests.EraseSection_CommentOwnedBySurvivingHeader_NoWriteAfterFree;
+const
+  cText = '[A]' + sLineBreak + 'k=1' + sLineBreak + '; owned by [B]' + sLineBreak + '[B]' + sLineBreak +
+    'x=2' + sLineBreak;
+var
+  lFile: TRichIniFile;
+  lValue: string;
+  lReport: TFreedMemoryWriteReport;
+begin
+  // MLF-041: the comment belongs to [A] but attaches to the next line, the surviving [B]
+  // header. Erasing [A] frees it; a later reload or Free must not write into it.
+  BeginFreedMemoryWriteDetection;
+  try
+    lFile := TRichIniFile.Create('', DefaultRichIniOptions);
+    try
+      lFile.LoadFromText(cText, TEncoding.UTF8, False);
+      lFile.EraseSection('A');
+      lValue := lFile.ReadString('B', 'x', '');
+      lFile.LoadFromText(cText, TEncoding.UTF8, False);
+      lFile.EraseSection('A');
+    finally
+      lFile.Free;
+    end;
+  finally
+    lReport := EndFreedMemoryWriteDetection;
+  end;
+  Assert.AreEqual('2', lValue);
+  Assert.IsFalse(lReport.CapacityExceeded, lReport.Describe);
+  Assert.AreEqual(0, lReport.ModifiedBlocks, lReport.Describe);
+end;
+
+procedure TRichIniFilesTests.Free_DoesNotAllocate;
+const
+  cText = '; leading comment' + sLineBreak + '[Build]' + sLineBreak + '; key comment' + sLineBreak +
+    'DelphiVersion=23.0' + sLineBreak;
+var
+  lFile: TRichIniFile;
+  lReport: TFreedMemoryWriteReport;
+begin
+  // MLF-041: teardown must not allocate, so an allocation failure cannot skip releasing the
+  // section map, sections and lines.
+  lFile := TRichIniFile.Create('', DefaultRichIniOptions);
+  try
+    lFile.LoadFromText(cText, TEncoding.UTF8, False);
+    Assert.AreEqual('23.0', lFile.ReadString('Build', 'DelphiVersion', ''));
+  except
+    lFile.Free;
+    raise;
+  end;
+  BeginFreedMemoryWriteDetection;
+  try
+    lFile.Free;
+  finally
+    lReport := EndFreedMemoryWriteDetection;
+  end;
+  Assert.AreEqual(NativeInt(0), lReport.Allocations, lReport.Describe);
 end;
 
 end.

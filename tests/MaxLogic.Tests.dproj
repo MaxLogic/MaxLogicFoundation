@@ -178,11 +178,11 @@
         <DCCReference Include="unit\MaxLogic.CmdLineParams.Tests.pas"/>
         <DCCReference Include="unit\MaxLogic.DotEnv.Tests.pas"/>
         <DCCReference Include="..\maxlogic.DotEnv.pas"/>
+        <DCCReference Include="unit\MaxLogic.FreedMemoryWriteDetector.pas"/>
         <DCCReference Include="..\MaxLogic.RichIniFile.pas"/>
         <DCCReference Include="..\MaxLogic.RichIniFile.Utf8.pas"/>
         <DCCReference Include="unit\MaxLogic.RichIniFiles.Tests.pas"/>
         <DCCReference Include="unit\MaxLogic.RichIniFile.Utf8.Tests.pas"/>
-        <DCCReference Include="unit\MaxLogic.FreedMemoryWriteDetector.pas"/>
         <DCCReference Include="..\MaxLogic.StrUtils.pas"/>
         <DCCReference Include="unit\MaxLogic.PortableTimer.Tests.pas"/>
         <DCCReference Include="unit\MaxLogic.StrUtils.Tests.pas"/>

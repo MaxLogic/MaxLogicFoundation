@@ -3,7 +3,17 @@ unit MaxLogic.FreedMemoryWriteDetector;
 // Test helper (MLF-041). While armed, we track blocks allocated through the RTL memory manager.
 // Freeing a tracked block fills it with a pattern and keeps it instead of releasing it, so a
 // later write into freed memory changes the pattern. Detection is deterministic: it does not
-// depend on another allocation reusing the block, nor on threads.
+// depend on another allocation reusing the block.
+//
+// Isolation contract:
+// - Begin/End are serial and must be paired on the same thread (End in a finally block).
+//   A nested or overlapping Begin raises; End without Begin raises.
+// - The detector replaces the process-wide memory manager. While armed it also tracks and
+//   quarantines blocks of every other thread. A test that uses it must not run concurrently
+//   with worker pools or other allocating threads. DUnitX runs our fixtures serially; tests
+//   must not start background work inside the armed window.
+// - Allocations counts only the arming thread's GetMem/AllocMem/ReallocMem calls.
+// - It wraps whatever manager is installed; it is exercised only with the default RTL manager.
 
 interface
 
@@ -14,6 +24,8 @@ type
     FirstModifiedSize: NativeInt;
     FirstModifiedOffset: NativeInt;
     CapacityExceeded: Boolean;
+    // GetMem/AllocMem/ReallocMem calls made by the arming thread while armed.
+    Allocations: NativeInt;
     function Describe: string;
   end;
 
@@ -36,13 +48,18 @@ var
   // Fixed-size tables: the detector itself must never allocate through the manager it wraps.
   gPrevious: TMemoryManagerEx;
   gLock: Integer;
+  gSessionActive: Integer;
   gArmed: Boolean;
+  gAllocations: NativeInt;
   gCapacityExceeded: Boolean;
   gTracked: array[0..cTrackedCapacity - 1] of Pointer;
   gTrackedSize: array[0..cTrackedCapacity - 1] of NativeInt;
   gQuarantine: array[0..cQuarantineCapacity - 1] of Pointer;
   gQuarantineSize: array[0..cQuarantineCapacity - 1] of NativeInt;
   gQuarantineCount: Integer;
+
+threadvar
+  gCountAllocationsOnThisThread: Boolean;
 
 function TombstoneSlot: Pointer; inline;
 begin
@@ -100,8 +117,15 @@ begin
   gCapacityExceeded := True;
 end;
 
+procedure CountAllocation; inline;
+begin
+  if gCountAllocationsOnThisThread then
+    AtomicIncrement(gAllocations);
+end;
+
 function DetectorGetMem(aSize: NativeInt): Pointer;
 begin
+  CountAllocation;
   Result := gPrevious.GetMem(aSize);
   if Result = nil then
     Exit;
@@ -116,6 +140,7 @@ end;
 
 function DetectorAllocMem(aSize: NativeInt): Pointer;
 begin
+  CountAllocation;
   Result := gPrevious.AllocMem(aSize);
   if Result = nil then
     Exit;
@@ -162,6 +187,7 @@ var
   lSlot: Integer;
   lOldSize: NativeInt;
 begin
+  CountAllocation;
   EnterLock;
   try
     lSlot := FindTracked(p);
@@ -175,9 +201,16 @@ begin
   if lOldSize < 0 then
     Exit(gPrevious.ReallocMem(p, aSize));
   // Move a tracked block so the old copy can be quarantined like any other freed block.
-  Result := DetectorGetMem(aSize);
+  Result := gPrevious.GetMem(aSize);
   if Result = nil then
     Exit;
+  EnterLock;
+  try
+    if gArmed then
+      AddTracked(Result, aSize);
+  finally
+    LeaveLock;
+  end;
   if lOldSize < aSize then
     Move(p^, Result^, lOldSize)
   else
@@ -197,14 +230,21 @@ end;
 
 procedure BeginFreedMemoryWriteDetection;
 var
-  lDetector: TMemoryManagerEx;
+  lDetector, lCurrent: TMemoryManagerEx;
 begin
-  if gArmed then
-    raise EInvalidOpException.Create('Freed-memory write detection is already armed');
-  GetMemoryManager(gPrevious);
+  if AtomicCmpExchange(gSessionActive, 1, 0) <> 0 then
+    raise EInvalidOpException.Create('Freed-memory write detection is already active');
+  GetMemoryManager(lCurrent);
+  if @lCurrent.GetMem = @DetectorGetMem then
+  begin
+    AtomicExchange(gSessionActive, 0);
+    raise EInvalidOpException.Create('Freed-memory write detector is already installed');
+  end;
+  gPrevious := lCurrent;
   FillChar(gTracked, SizeOf(gTracked), 0);
   gQuarantineCount := 0;
   gCapacityExceeded := False;
+  gAllocations := 0;
   lDetector.GetMem := DetectorGetMem;
   lDetector.FreeMem := DetectorFreeMem;
   lDetector.ReallocMem := DetectorReallocMem;
@@ -212,6 +252,7 @@ begin
   lDetector.RegisterExpectedMemoryLeak := DetectorRegisterLeak;
   lDetector.UnregisterExpectedMemoryLeak := DetectorUnregisterLeak;
   gArmed := True;
+  gCountAllocationsOnThisThread := True;
   SetMemoryManager(lDetector);
 end;
 
@@ -221,15 +262,21 @@ var
   lOffset: NativeInt;
   lBytes: PByte;
 begin
+  if AtomicCmpExchange(gSessionActive, 0, 0) = 0 then
+    raise EInvalidOpException.Create('Freed-memory write detection is not active');
   Result := Default(TFreedMemoryWriteReport);
+  gCountAllocationsOnThisThread := False;
+  Result.Allocations := gAllocations;
+  // Restore the table first, so no new call reaches the detector. Blocks allocated while armed
+  // are ordinary blocks of the previous manager. Calls already inside the detector finish under
+  // the lock; after gArmed is cleared they pass straight through.
+  SetMemoryManager(gPrevious);
   EnterLock;
   try
     gArmed := False;
   finally
     LeaveLock;
   end;
-  // Blocks allocated while armed are ordinary blocks of the previous manager, so restoring it is safe.
-  SetMemoryManager(gPrevious);
   Result.QuarantinedBlocks := gQuarantineCount;
   Result.CapacityExceeded := gCapacityExceeded;
   for i := 0 to gQuarantineCount - 1 do
@@ -249,6 +296,7 @@ begin
     gPrevious.FreeMem(gQuarantine[i]);
   end;
   gQuarantineCount := 0;
+  AtomicExchange(gSessionActive, 0);
 end;
 
 { TFreedMemoryWriteReport }
@@ -256,8 +304,8 @@ end;
 function TFreedMemoryWriteReport.Describe: string;
 begin
   Result := Format('%d of %d freed blocks were written after free (first: block size %d, offset %d); ' +
-    'capacity exceeded: %s', [ModifiedBlocks, QuarantinedBlocks, FirstModifiedSize, FirstModifiedOffset,
-    BoolToStr(CapacityExceeded, True)]);
+    'allocations: %d; capacity exceeded: %s', [ModifiedBlocks, QuarantinedBlocks, FirstModifiedSize,
+    FirstModifiedOffset, Allocations, BoolToStr(CapacityExceeded, True)]);
 end;
 
 end.

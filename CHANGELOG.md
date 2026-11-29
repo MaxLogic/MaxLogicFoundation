@@ -25,7 +25,7 @@ All notable changes to MaxLogicFoundation are documented here.
 
 ### Fixed
 
-- `TRichIniFile` (Unicode and UTF8) no longer writes into freed memory when it is freed or reloaded (`Free`, `LoadFromText`, `LoadFromFile`) while comments are attached to lines. In multithreaded programs that late write could corrupt another thread's object and crash it.
+- `TRichIniFile` (Unicode and UTF8) no longer writes into freed memory when it is freed or reloaded (`Free`, `LoadFromText`, `LoadFromFile`) or after `EraseSection` while comments are attached to lines. In multithreaded programs that late write could corrupt another thread's object and crash it.
 
 - `maxLogic.Windows.Desktop.RetrieveCommandLine` reads the command line from the process (`NtQueryInformationProcess`, limited query right) instead of a WMI `Win32_Process` query. It no longer initializes COM or calls `CoInitializeSecurity`, and no longer keeps a WMI provider host busy. `CopyIconFromWindowHandle` uses `SendMessageTimeout` (500 ms, abort if hung), so a frozen window can no longer block the calling thread.
 
