@@ -7,11 +7,16 @@ unit MaxLogic.FreedMemoryWriteDetector;
 //
 // Isolation contract:
 // - Begin/End are serial and must be paired on the same thread (End in a finally block).
-//   A nested or overlapping Begin raises; End without Begin raises.
+//   A nested or overlapping Begin raises; End without Begin raises; End on a thread other
+//   than the arming one raises without changing the session.
 // - The detector replaces the process-wide memory manager. While armed it also tracks and
 //   quarantines blocks of every other thread. A test that uses it must not run concurrently
 //   with worker pools or other allocating threads. DUnitX runs our fixtures serially; tests
 //   must not start background work inside the armed window.
+// - Known limit: the full test run shares its process with earlier fixtures, and pools they
+//   created (maxAsync) stay alive until finalization. An allocator callback already in
+//   progress when a session starts or ends can therefore be attributed to that session.
+//   Results are reliable only while such threads stay idle; we accept this for our tests.
 // - Allocations counts only the arming thread's GetMem/AllocMem/ReallocMem calls.
 // - It wraps whatever manager is installed; it is exercised only with the default RTL manager.
 
@@ -264,6 +269,10 @@ var
 begin
   if AtomicCmpExchange(gSessionActive, 0, 0) = 0 then
     raise EInvalidOpException.Create('Freed-memory write detection is not active');
+  // Under the serial contract only the arming thread has this flag set. Check it before
+  // touching any session state, so a wrong-thread End leaves the session intact.
+  if not gCountAllocationsOnThisThread then
+    raise EInvalidOpException.Create('Freed-memory write detection must end on the thread that armed it');
   Result := Default(TFreedMemoryWriteReport);
   gCountAllocationsOnThisThread := False;
   Result.Allocations := gAllocations;

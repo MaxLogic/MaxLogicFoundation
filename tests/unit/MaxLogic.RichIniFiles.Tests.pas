@@ -61,6 +61,7 @@ type
     [Test] procedure EraseSection_CommentErasedBeforeItsOwner_NoWriteAfterFree;
     [Test] procedure EraseSection_CommentOwnedBySurvivingHeader_NoWriteAfterFree;
     [Test] procedure Free_DoesNotAllocate;
+    [Test] procedure FreedMemoryWriteDetector_EndFromOtherThread_Raises;
   end;
 
 implementation
@@ -1495,6 +1496,38 @@ begin
     lReport := EndFreedMemoryWriteDetection;
   end;
   Assert.AreEqual(NativeInt(0), lReport.Allocations, lReport.Describe);
+end;
+
+procedure TRichIniFilesTests.FreedMemoryWriteDetector_EndFromOtherThread_Raises;
+var
+  lThread: TThread;
+  lRaised: Boolean;
+  lReport: TFreedMemoryWriteReport;
+begin
+  // MLF-041 helper contract: only the arming thread may end a session; another thread's
+  // End must raise without restoring the manager or draining the quarantine.
+  lRaised := False;
+  BeginFreedMemoryWriteDetection;
+  try
+    lThread := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        try
+          EndFreedMemoryWriteDetection;
+        except
+          on E: EInvalidOpException do
+            lRaised := True;
+        end;
+      end);
+    lThread.FreeOnTerminate := False;
+    lThread.Start;
+    lThread.WaitFor;
+    lThread.Free;
+  finally
+    lReport := EndFreedMemoryWriteDetection;
+  end;
+  Assert.IsTrue(lRaised, 'End from another thread must raise');
+  Assert.AreEqual(0, lReport.ModifiedBlocks, lReport.Describe);
 end;
 
 end.
