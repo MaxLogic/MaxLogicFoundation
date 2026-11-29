@@ -57,6 +57,7 @@ type
     [Test] procedure SaveToFile_PreservesInputNewlinesAfterEdit;
     [Test] procedure DeleteKey_AttachToPrev_RemovesOwnedComment;
     [Test] procedure WriteComment_UsesFirstConfiguredPrefix;
+    [Test] procedure DestroyAndReload_DoNotWriteIntoFreedCommentLines;
   end;
 
 implementation
@@ -67,7 +68,7 @@ uses
   System.IOUtils,
   System.IniFiles,
   System.SysUtils,
-  MaxLogic.RichIniFile;
+  MaxLogic.FreedMemoryWriteDetector, MaxLogic.RichIniFile;
 
 function LoadIniFromText(const aContent: string; const aOptions: TRichIniOptions): TRichIniFile;
 var
@@ -1372,6 +1373,36 @@ begin
     if TFile.Exists(lTempFile) then
       TFile.Delete(lTempFile);
   end;
+end;
+
+procedure TRichIniFilesTests.DestroyAndReload_DoNotWriteIntoFreedCommentLines;
+const
+  cText = '; leading comment' + sLineBreak + '[Build]' + sLineBreak + '; key comment' + sLineBreak +
+    'DelphiVersion=23.0' + sLineBreak;
+var
+  lFile: TRichIniFile;
+  lValue: string;
+  lReport: TFreedMemoryWriteReport;
+begin
+  // MLF-041: comments are freed before the lines that own them. Neither the reload
+  // (ClearDocument) nor Destroy may write into a freed comment line.
+  BeginFreedMemoryWriteDetection;
+  try
+    lFile := TRichIniFile.Create('', DefaultRichIniOptions);
+    try
+      lFile.LoadFromText(cText, TEncoding.UTF8, False);
+      lFile.LoadFromText(cText, TEncoding.UTF8, False);
+      lValue := lFile.ReadString('Build', 'DelphiVersion', '');
+    finally
+      lFile.Free;
+    end;
+  finally
+    lReport := EndFreedMemoryWriteDetection;
+  end;
+  Assert.AreEqual('23.0', lValue);
+  Assert.IsFalse(lReport.CapacityExceeded, lReport.Describe);
+  Assert.IsTrue(lReport.QuarantinedBlocks > 0, lReport.Describe);
+  Assert.AreEqual(0, lReport.ModifiedBlocks, lReport.Describe);
 end;
 
 end.

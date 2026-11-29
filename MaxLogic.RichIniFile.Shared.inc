@@ -185,6 +185,7 @@ type
     function TokensEqual(const aLeft, aRight: TRichIniString): Boolean; inline;
     procedure EnsureOptionsDefaults;
     procedure ClearDocument;
+    procedure DetachAllComments;
     procedure CreateGlobalSection;
     function CreateSectionBlock(const aSection: TRichIniString; const aNoHeader: Boolean): TRichIniSectionBlock;
     function GetOrCreateSectionList(const aToken: TRichIniString): TObjectList<TRichIniSectionBlock>;
@@ -504,6 +505,7 @@ end;
 
 destructor TRichIniFile.Destroy;
 begin
+  DetachAllComments;
   fSectionMap.Free;
   fSections.Free;
   fLines.Free;
@@ -720,8 +722,22 @@ begin
   end;
 end;
 
+procedure TRichIniFile.DetachAllComments;
+var
+  lLine: TRichIniLine;
+begin
+  // fLines owns every line and frees them in document order, so a comment is freed before the
+  // line that lists it. We drop those non-owning links while every line is still alive; otherwise
+  // the owner's destructor writes into the freed comment (MLF-041).
+  if fLines = nil then
+    Exit;
+  for lLine in fLines do
+    lLine.ClearOwnedComments;
+end;
+
 procedure TRichIniFile.ClearDocument;
 begin
+  DetachAllComments;
   if fLines <> nil then
     fLines.Clear;
   if fSections <> nil then

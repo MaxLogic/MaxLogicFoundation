@@ -19,12 +19,14 @@ type
     [Test] procedure Defaults_ErrorsAndRepeatedLoad;
     [Test] procedure CaseInsensitive_NonAsciiAndInvalidBytes;
     [Test] procedure CustomEncoding_HonorsDecoder;
+    [Test] procedure DestroyAndReload_DoNotWriteIntoFreedCommentLines;
   end;
 
 implementation
 
 uses
-  System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.SysUtils, AutoFree, MaxLogic.RichIniFile, MaxLogic.RichIniFile.Utf8;
+  System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.SysUtils, AutoFree,
+  MaxLogic.FreedMemoryWriteDetector, MaxLogic.RichIniFile, MaxLogic.RichIniFile.Utf8;
 
 var
   fUtf8MemoryManager: TMemoryManagerEx;
@@ -519,6 +521,34 @@ begin
     if TFile.Exists(lPath) then
       TFile.Delete(lPath);
   end;
+end;
+
+procedure TRichIniUtf8Tests.DestroyAndReload_DoNotWriteIntoFreedCommentLines;
+const
+  cText = '; leading comment'#13#10'[Build]'#13#10'; key comment'#13#10'DelphiVersion=23.0'#13#10;
+var
+  lFile: TRichIniFileUtf8;
+  lValue: UTF8String;
+  lReport: TFreedMemoryWriteReport;
+begin
+  // MLF-041: the UTF-8 build shares the document logic, including its line lifetime.
+  BeginFreedMemoryWriteDetection;
+  try
+    lFile := TRichIniFileUtf8.Create('', MaxLogic.RichIniFile.Utf8.DefaultRichIniOptions);
+    try
+      lFile.LoadFromText(UTF8String(cText));
+      lFile.LoadFromText(UTF8String(cText));
+      lValue := lFile.ReadString('Build', 'DelphiVersion', '');
+    finally
+      lFile.Free;
+    end;
+  finally
+    lReport := EndFreedMemoryWriteDetection;
+  end;
+  Assert.AreEqual('23.0', string(lValue));
+  Assert.IsFalse(lReport.CapacityExceeded, lReport.Describe);
+  Assert.IsTrue(lReport.QuarantinedBlocks > 0, lReport.Describe);
+  Assert.AreEqual(0, lReport.ModifiedBlocks, lReport.Describe);
 end;
 
 initialization
