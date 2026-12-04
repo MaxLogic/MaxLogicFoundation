@@ -36,6 +36,10 @@ type
     procedure MonitorDpiChangeKeepsZoom;
     [Test]
     procedure ZoomIsClampedAndZoomPermilleCombinesFactors;
+    [Test]
+    procedure MaximizedFormScalesRestoreClientArea;
+    [Test]
+    procedure FormMaximizedBeforeFirstShowScalesRestoreClientArea;
   end;
 
 implementation
@@ -206,6 +210,68 @@ begin
   Assert.AreEqual(cUiZoomMax, Manager.UserZoom, 'upper bound');
   Manager.UserZoom := 125;
   Assert.AreEqual(1250, Manager.ZoomPermille, 'text scale off');
+end;
+
+// Windows draws the frame and caption at the physical DPI, so only the client
+// part of the restore rectangle may grow with the zoom. Scaling the whole outer
+// rectangle makes the restore size of a maximized window grow by a few pixels on
+// every start (stored client size -> outer rectangle -> scaled again).
+function NormalClientSize(aForm: TForm): TSize;
+var
+  lPlacement: TWindowPlacement;
+  lFrame: TRect;
+begin
+  lPlacement.length := SizeOf(lPlacement);
+  Win32Check(GetWindowPlacement(aForm.Handle, @lPlacement));
+  lFrame := Rect(0, 0, 0, 0);
+  Win32Check(AdjustWindowRectExForDpi(lFrame, GetWindowLong(aForm.Handle, GWL_STYLE),
+    GetMenu(aForm.Handle) <> 0, GetWindowLong(aForm.Handle, GWL_EXSTYLE),
+    GetDpiForWindow(aForm.Handle)));
+  Result.cx := lPlacement.rcNormalPosition.Width - lFrame.Width;
+  Result.cy := lPlacement.rcNormalPosition.Height - lFrame.Height;
+end;
+
+procedure TUiScaleManagerTests.MaximizedFormScalesRestoreClientArea;
+var
+  lForm: TForm;
+  lBefore, lAfter: TSize;
+begin
+  lForm := NewForm(400);
+  lForm.Show;
+  Application.ProcessMessages;
+  lForm.WindowState := wsMaximized;
+  Application.ProcessMessages;
+  lBefore := NormalClientSize(lForm);
+
+  Manager.UserZoom := 200;
+
+  lAfter := NormalClientSize(lForm);
+  Assert.AreEqual(wsMaximized, lForm.WindowState, 'still maximized');
+  Assert.IsTrue(lForm.Width >= lForm.Monitor.WorkareaRect.Width, 'window still covers the work area');
+  Assert.AreEqual(lBefore.cx * 2, lAfter.cx, 'restore client width at 200 %');
+  Assert.AreEqual(lBefore.cy * 2, lAfter.cy, 'restore client height at 200 %');
+end;
+
+procedure TUiScaleManagerTests.FormMaximizedBeforeFirstShowScalesRestoreClientArea;
+var
+  lForm: TForm;
+  lAfter: TSize;
+begin
+  Manager.UserZoom := 200;
+  lForm := NewForm(400);
+  lForm.ClientWidth := 400;
+  lForm.ClientHeight := 250;
+  lForm.WindowState := wsMaximized; // as a stored placement does before the first show
+
+  lForm.Show;
+  Application.ProcessMessages;
+
+  lAfter := NormalClientSize(lForm);
+  Assert.AreEqual(wsMaximized, lForm.WindowState, 'still maximized');
+  Assert.IsTrue(IsZoomed(lForm.Handle), 'window maximized');
+  Assert.IsTrue(lForm.Width >= lForm.Monitor.WorkareaRect.Width, 'window covers the work area');
+  Assert.AreEqual(800, lAfter.cx, 'restore client width at 200 %');
+  Assert.AreEqual(500, lAfter.cy, 'restore client height at 200 %');
 end;
 
 initialization

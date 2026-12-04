@@ -192,6 +192,21 @@ type
 var
   gCbtHook: HHOOK = 0;
 
+// Frame and caption of a top-level window in its normal state (Windows draws
+// them at the physical DPI, independent of the UI zoom).
+function FrameSize(aForm: TCustomForm): TSize;
+var
+  lRect: TRect;
+begin
+  lRect := Rect(0, 0, 0, 0);
+  if AdjustWindowRectExForDpi(lRect, DWORD(GetWindowLong(aForm.Handle, GWL_STYLE)),
+    GetMenu(aForm.Handle) <> 0, DWORD(GetWindowLong(aForm.Handle, GWL_EXSTYLE)),
+    GetDpiForWindow(aForm.Handle)) then
+    Result := lRect.Size
+  else
+    Result := TSize.Create(0, 0); // falls back to scaling the outer rectangle
+end;
+
 function CbtProc(aCode: Integer; aWParam: WPARAM; aLParam: LPARAM): LRESULT; stdcall;
 begin
   if (aCode = HCBT_CREATEWND) and (TUiScaleManager.fInstance <> nil) then
@@ -621,20 +636,26 @@ var
   lOldPpi: Integer;
   lPlacement: TWindowPlacement;
   lKeepPlacement: Boolean;
+  lFrame: TSize;
 begin
   lOldPpi := aForm.PixelsPerInch;
   if lOldPpi = aNewPpi then
     Exit;
 
   // ScaleForPPI resizes through ClientWidth/ClientHeight. For a maximized or
-  // minimized window we scale the restore rectangle instead and let Windows
-  // keep the maximized/minimized geometry.
+  // minimized window (IsZoomed is also true for a hidden form whose
+  // WindowState was set to wsMaximized before the first show) we scale the
+  // restore rectangle instead and let Windows keep the maximized/minimized
+  // geometry. Windows draws the frame at the physical DPI, so only the client
+  // part grows; scaling the outer rectangle (as TCustomForm.ScaleNormalSize
+  // does) would enlarge the restore size by a few pixels on every start.
   lKeepPlacement := (aForm.Parent = nil) and aForm.HandleAllocated
     and (IsZoomed(aForm.Handle) or IsIconic(aForm.Handle));
   if lKeepPlacement then
   begin
     lPlacement.length := SizeOf(lPlacement);
     lKeepPlacement := GetWindowPlacement(aForm.Handle, @lPlacement);
+    lFrame := FrameSize(aForm);
   end;
 
   if aNotify and fNotifyAsDpiChange then
@@ -645,11 +666,16 @@ begin
 
   if lKeepPlacement then
   begin
-    lPlacement.rcNormalPosition.Right := lPlacement.rcNormalPosition.Left
-      + MulDiv(lPlacement.rcNormalPosition.Width, aNewPpi, lOldPpi);
-    lPlacement.rcNormalPosition.Bottom := lPlacement.rcNormalPosition.Top
-      + MulDiv(lPlacement.rcNormalPosition.Height, aNewPpi, lOldPpi);
+    lPlacement.rcNormalPosition.Right := lPlacement.rcNormalPosition.Left + lFrame.cx
+      + MulDiv(lPlacement.rcNormalPosition.Width - lFrame.cx, aNewPpi, lOldPpi);
+    lPlacement.rcNormalPosition.Bottom := lPlacement.rcNormalPosition.Top + lFrame.cy
+      + MulDiv(lPlacement.rcNormalPosition.Height - lFrame.cy, aNewPpi, lOldPpi);
     lPlacement.flags := 0;
+    // A window that is still hidden but already carries WS_MAXIMIZE (WindowState
+    // set before the first show) reports SW_SHOWMAXIMIZED here. Applying it
+    // maximizes the window now; SW_HIDE would leave it at its restore size,
+    // because the VCL's later ShowWindow(SW_SHOWMAXIMIZED) does not resize a
+    // window that already has WS_MAXIMIZE.
     if lPlacement.showCmd = SW_SHOWMINIMIZED then
       lPlacement.showCmd := SW_SHOWMINNOACTIVE;
     SetWindowPlacement(aForm.Handle, @lPlacement);
