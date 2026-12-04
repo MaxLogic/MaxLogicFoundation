@@ -24,9 +24,11 @@ unit MaxLogic.Vcl.UiScale;
     zoom, so moving a window to another monitor keeps the zoom.
   - Explicit fonts keep a 96-DPI baseline, so repeated zoom changes do not
     accumulate rounding errors.
-  - Scaling a form fires its OnBeforeMonitorDpiChanged/OnAfterMonitorDpiChanged
-    (NotifyAsDpiChange), so existing handlers that reload DPI-dependent images
-    also run for zoom changes.
+  - Scaling a top-level form fires its OnBeforeMonitorDpiChanged/
+    OnAfterMonitorDpiChanged (NotifyAsDpiChange), so existing handlers that
+    reload DPI-dependent images also run for zoom changes. Like the VCL on a
+    monitor change, embedded forms get no such event; they can subscribe to
+    TChangeScaleMessage (sent with the form as Sender) instead.
   - With UseWindowsTextScale, HKCU\Software\Microsoft\Accessibility\
     TextScaleFactor is read at Enable and watched for changes.
 
@@ -38,6 +40,11 @@ unit MaxLogic.Vcl.UiScale;
   Tools\UiScaleSpike, MEC-354): virtual DPI kept the zoom for controls created
   at runtime and for code that assigns Font.Size, where a separate ScaleBy
   layer lost it. }
+
+// window subclassing and hook callbacks need pointer casts by design
+{$WARN UNSAFE_TYPE OFF}
+{$WARN UNSAFE_CODE OFF}
+{$WARN UNSAFE_CAST OFF}
 
 interface
 
@@ -83,7 +90,7 @@ type
     function IsRootForm(aForm: TCustomForm): Boolean;
     procedure RecordFontBase(aControl: TControl);
     procedure ApplyFontBase(aControl: TControl);
-    procedure ScaleFormTo(aForm: TCustomForm; aNewPpi: Integer);
+    procedure ScaleFormTo(aForm: TCustomForm; aNewPpi: Integer; aNotify: Boolean);
     procedure PrepareEmbedded(aChild: TControl; aHost: TCustomForm);
     procedure ReconcileEmbedded(aForm: TCustomForm);
     procedure HandleDpiChanged(aForm: TCustomForm; var aMessage: TMessage; const aOldProc: TWndMethod);
@@ -120,7 +127,7 @@ type
     property TextScale: Integer read fTextScale;
     { Default True: multiply the zoom by the Windows text size and follow its changes. }
     property UseWindowsTextScale: Boolean read fUseWindowsTextScale write SetUseWindowsTextScale;
-    { Default True: fire the form's OnBefore/OnAfterMonitorDpiChanged when it is scaled. }
+    { Default True: fire a top-level form's OnBefore/OnAfterMonitorDpiChanged when the manager scales it. }
     property NotifyAsDpiChange: Boolean read fNotifyAsDpiChange write fNotifyAsDpiChange;
     { Fired after UserZoom or the Windows text size changed and all forms were scaled. }
     property OnScaleChanged: TNotifyEvent read fOnScaleChanged write fOnScaleChanged;
@@ -609,7 +616,7 @@ begin
       ApplyFontBase(TWinControl(aControl).Controls[i]);
 end;
 
-procedure TUiScaleManager.ScaleFormTo(aForm: TCustomForm; aNewPpi: Integer);
+procedure TUiScaleManager.ScaleFormTo(aForm: TCustomForm; aNewPpi: Integer; aNotify: Boolean);
 var
   lOldPpi: Integer;
   lPlacement: TWindowPlacement;
@@ -630,7 +637,7 @@ begin
     lKeepPlacement := GetWindowPlacement(aForm.Handle, @lPlacement);
   end;
 
-  if fNotifyAsDpiChange then
+  if aNotify and fNotifyAsDpiChange then
     TCustomFormAccess(aForm).DoBeforeMonitorDpiChanged(lOldPpi, aNewPpi);
   RecordFontBase(aForm);
   aForm.ScaleForPPI(aNewPpi);
@@ -648,7 +655,7 @@ begin
     SetWindowPlacement(aForm.Handle, @lPlacement);
   end;
 
-  if fNotifyAsDpiChange then
+  if aNotify and fNotifyAsDpiChange then
     TCustomFormAccess(aForm).DoAfterMonitorDpiChanged(lOldPpi, aNewPpi);
   if Assigned(fOnFormScaled) then
     fOnFormScaled(aForm, lOldPpi, aNewPpi);
@@ -659,7 +666,7 @@ begin
   if not fEnabled or not IsRootForm(aForm) or not aForm.HandleAllocated then
     Exit;
   HookForm(aForm);
-  ScaleFormTo(aForm, TargetPpi(aForm));
+  ScaleFormTo(aForm, TargetPpi(aForm), True);
 end;
 
 procedure TUiScaleManager.ReconcileAll;
@@ -698,7 +705,7 @@ begin
   // state SetParent expects (otherwise "Cannot focus a disabled or invisible window").
   lHadHandle := lChild.HandleAllocated;
   try
-    ScaleFormTo(lChild, aHost.PixelsPerInch);
+    ScaleFormTo(lChild, aHost.PixelsPerInch, False);
   finally
     if not lHadHandle and lChild.HandleAllocated then
       TWinControlAccess(lChild).DestroyHandle;
@@ -718,7 +725,7 @@ begin
     Exit;
   lHost := GetParentForm(aForm);
   if (lHost <> nil) and (lHost <> aForm) and (aForm.PixelsPerInch <> lHost.PixelsPerInch) then
-    ScaleFormTo(aForm, lHost.PixelsPerInch);
+    ScaleFormTo(aForm, lHost.PixelsPerInch, False);
 end;
 
 procedure TUiScaleManager.HandleDpiChanged(aForm: TCustomForm; var aMessage: TMessage;
