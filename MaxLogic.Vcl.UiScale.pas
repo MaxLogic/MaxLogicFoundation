@@ -207,6 +207,36 @@ begin
     Result := TSize.Create(0, 0); // falls back to scaling the outer rectangle
 end;
 
+// A real DPI change comes with a rectangle suggested by Windows; a zoom does
+// not. A normal top-level window that the zoom made larger than the work area
+// of its monitor is reduced to it and moved inside; a window that still fits
+// keeps its size and position.
+procedure FitIntoWorkArea(aForm: TCustomForm);
+var
+  lWorkArea, lRect: TRect;
+begin
+  if (aForm.Parent <> nil) or not aForm.HandleAllocated
+    or IsZoomed(aForm.Handle) or IsIconic(aForm.Handle) then
+    Exit;
+  lWorkArea := Screen.MonitorFromRect(aForm.BoundsRect, mdNearest).WorkareaRect;
+  lRect := aForm.BoundsRect;
+  if (lRect.Width <= lWorkArea.Width) and (lRect.Height <= lWorkArea.Height) then
+    Exit;
+  if lRect.Width > lWorkArea.Width then
+    lRect.Width := lWorkArea.Width;
+  if lRect.Height > lWorkArea.Height then
+    lRect.Height := lWorkArea.Height;
+  if lRect.Right > lWorkArea.Right then
+    lRect.Offset(lWorkArea.Right - lRect.Right, 0);
+  if lRect.Bottom > lWorkArea.Bottom then
+    lRect.Offset(0, lWorkArea.Bottom - lRect.Bottom);
+  if lRect.Left < lWorkArea.Left then
+    lRect.Offset(lWorkArea.Left - lRect.Left, 0);
+  if lRect.Top < lWorkArea.Top then
+    lRect.Offset(0, lWorkArea.Top - lRect.Top);
+  aForm.BoundsRect := lRect;
+end;
+
 function CbtProc(aCode: Integer; aWParam: WPARAM; aLParam: LPARAM): LRESULT; stdcall;
 begin
   if (aCode = HCBT_CREATEWND) and (TUiScaleManager.fInstance <> nil) then
@@ -683,6 +713,9 @@ begin
 
   if aNotify and fNotifyAsDpiChange then
     TCustomFormAccess(aForm).DoAfterMonitorDpiChanged(lOldPpi, aNewPpi);
+  // after the handlers, which may lower size constraints
+  if not lKeepPlacement then
+    FitIntoWorkArea(aForm);
   if Assigned(fOnFormScaled) then
     fOnFormScaled(aForm, lOldPpi, aNewPpi);
 end;

@@ -40,6 +40,8 @@ type
     procedure MaximizedFormScalesRestoreClientArea;
     [Test]
     procedure FormMaximizedBeforeFirstShowScalesRestoreClientArea;
+    [Test]
+    procedure ZoomKeepsNormalWindowInsideWorkArea;
   end;
 
 implementation
@@ -49,6 +51,9 @@ uses
   Winapi.Messages, Winapi.Windows,
   Vcl.Controls, Vcl.Graphics,
   MaxLogic.Vcl.UiScale;
+
+type
+  TControlAccess = class(TControl);
 
 function Manager: TUiScaleManager;
 begin
@@ -272,6 +277,33 @@ begin
   Assert.IsTrue(lForm.Width >= lForm.Monitor.WorkareaRect.Width, 'window covers the work area');
   Assert.AreEqual(800, lAfter.cx, 'restore client width at 200 %');
   Assert.AreEqual(500, lAfter.cy, 'restore client height at 200 %');
+end;
+
+procedure TUiScaleManagerTests.ZoomKeepsNormalWindowInsideWorkArea;
+var
+  lForm: TForm;
+  lWorkArea: TRect;
+begin
+  lForm := NewForm;
+  // as after loading a DFM (TCustomForm.Loaded); a CreateNew form keeps
+  // sfWidth/sfHeight with no stored client size, and ScaleForPPI then does not
+  // resize it at all
+  TControlAccess(lForm).ScalingFlags := [];
+  lForm.Show;
+  Application.ProcessMessages;
+  lWorkArea := lForm.Monitor.WorkareaRect;
+  // larger than half the work area: at 200 % it would not fit any more
+  lForm.SetBounds(lWorkArea.Left + 40, lWorkArea.Top + 30,
+    lWorkArea.Width * 3 div 4, lWorkArea.Height * 3 div 4);
+  Application.ProcessMessages;
+
+  Manager.UserZoom := 200;
+
+  Assert.IsTrue(lWorkArea.Contains(lForm.BoundsRect),
+    Format('window %d,%d %dx%d inside work area %dx%d', [lForm.Left, lForm.Top,
+      lForm.Width, lForm.Height, lWorkArea.Width, lWorkArea.Height]));
+  Assert.AreEqual(lWorkArea.Width, lForm.Width,
+    Format('width limited to the work area (ppi %d, client %d)', [lForm.PixelsPerInch, lForm.ClientWidth]));
 end;
 
 initialization
