@@ -64,6 +64,12 @@ type
     [Test]
     procedure GlyphFieldsAndUsesAreInserted;
     [Test]
+    procedure GlyphFormWithConditionalHeaderConverts;
+    [Test]
+    procedure GlyphReferencesOutsideTheFormAreFound;
+    [Test]
+    procedure ButtonStatesDrawLikeTheOriginal;
+    [Test]
     procedure GlyphSkipRulesAreReported;
     [Test]
     procedure GlyphChangedThroughCastBlocksTheForm;
@@ -638,7 +644,12 @@ begin
   raise Exception.CreateFmt('no finding for %s in %s', [aName, aResult.DfmFile]);
 end;
 
-function RenderButton(const aBlocks, aButtonName: string; aEnabled: Boolean): TBitmap;
+type
+  // rsPressed: a TBitBtn drawn pressed; rsSelected: a TSpeedButton that is Down in a group
+  TRenderState = (rsNormal, rsPressed, rsSelected);
+
+function RenderButton(const aBlocks, aButtonName: string; aEnabled: Boolean;
+  aState: TRenderState = rsNormal): TBitmap;
 var
   lForm: TForm;
   lInput: TStringStream;
@@ -671,6 +682,11 @@ begin
     lControl := lForm.FindComponent(aButtonName) as TControl;
     lControl.SetBounds(8, 8, 90, 26);
     lControl.Enabled := aEnabled;
+    if aState = rsSelected then
+    begin
+      (lControl as TSpeedButton).GroupIndex := 1;
+      (lControl as TSpeedButton).Down := True;
+    end;
     lForm.HandleNeeded;
     for var i := 0 to lForm.ControlCount - 1 do
       if lForm.Controls[i] is TWinControl then
@@ -686,7 +702,9 @@ begin
         lDraw.CtlType := ODT_BUTTON;
         lDraw.itemAction := ODA_DRAWENTIRE;
         if not aEnabled then
-          lDraw.itemState := ODS_DISABLED;
+          lDraw.itemState := ODS_DISABLED
+        else if aState = rsPressed then
+          lDraw.itemState := ODS_SELECTED;
         lDraw.hwndItem := TWinControl(lControl).Handle;
         lDraw.rcItem := lControl.ClientRect;
         // the lock keeps the VCL from freeing the bitmap's DC while the button creates its own glyph bitmaps
@@ -895,6 +913,30 @@ begin
   Assert.IsTrue(ContainsStr(ExtractObjectBlock(lText, 'btnCode'), 'Glyph.Data'), 'skipped buttons keep their glyph');
 end;
 
+procedure TImageListConverterTests.GlyphFormWithConditionalHeaderConverts;
+var
+  lConverter: TImageListConverter;
+  lFinding: TImageListFinding;
+  lText: string;
+begin
+  lConverter := RunGlyphConverter(True);
+  try
+    Assert.AreEqual(icsConverted, FindFinding(lConverter, 'btnIfdef').Status,
+      FindFinding(lConverter, 'btnIfdef').Details.Text);
+    lFinding := FindFinding(lConverter, 'btnTwoBodies');
+    Assert.AreEqual(icsSkipped, lFinding.Status, 'two complete declarations leave no single place for the fields');
+    Assert.IsTrue(isrFieldDeclaration in lFinding.SkipReasons, lFinding.Details.Text);
+    Assert.AreEqual(ifsNothingToConvert, FindFileResult(lConverter, 'GlyphTwoBodiesForm.dfm').Status);
+  finally
+    lConverter.Free;
+  end;
+  lText := TFile.ReadAllText(WorkFile('GlyphIfdefForm.pas'));
+  Assert.IsTrue(ContainsStr(lText, '  TGlyphIfdefForm = class;'#13#10#13#10'  {$IFDEF USE_BASEFORM}'#13#10 +
+    '  TGlyphIfdefForm = class(TBaseForm)'#13#10'  {$ELSE}'#13#10'  TGlyphIfdefForm = class(TForm)'#13#10 +
+    '  {$ENDIF}'#13#10'    GlyphIfdefFormGlyphs16Collection: TImageCollection;'#13#10 +
+    '    GlyphIfdefFormGlyphs16: TVirtualImageList;'#13#10'    btnIfdef: TSpeedButton;'), lText);
+end;
+
 procedure TImageListConverterTests.GlyphSkipRulesAreReported;
 var
   lConverter: TImageListConverter;
@@ -931,6 +973,84 @@ begin
     Assert.IsTrue(ContainsText(lConverter.BuildSummaryText, 'Button glyphs (TBitBtn, TSpeedButton):'));
   finally
     lConverter.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.GlyphReferencesOutsideTheFormAreFound;
+var
+  lConverter: TImageListConverter;
+  lResult: TImageListFileResult;
+  lFinding: TImageListFinding;
+
+  procedure ExpectSkip(const aButton: string; aReason: TImageListSkipReason; const aDetail: string);
+  begin
+    lFinding := FindFindingIn(lResult, aButton);
+    Assert.AreEqual(icsSkipped, lFinding.Status, aButton);
+    Assert.IsTrue(aReason in lFinding.SkipReasons, aButton + ': ' + lFinding.Details.Text);
+    Assert.IsTrue(ContainsText(lFinding.Details.Text, aDetail), aButton + ': ' + lFinding.Details.Text);
+  end;
+
+begin
+  lConverter := RunGlyphConverter(False);
+  try
+    lResult := FindFileResult(lConverter, 'GlyphReviewForm.dfm');
+    ExpectSkip('btnCopy', isrGlyphInCode, 'btnCopy.CopyImage');
+    ExpectSkip('btnParam', isrGlyphInCode, 'GlyphReviewUser.pas');
+    ExpectSkip('btnQualifiedPass', isrPassedInCode, 'passed to UseControl');
+    ExpectSkip('btnIndex', isrHasImages, 'btnIndex.ImageIndex = 2');
+    ExpectSkip('btnDescendant', isrGlyphInCode, 'GlyphReviewChild.pas');
+    // the same name on a parameter of another form class is not this button
+    lFinding := FindFindingIn(lResult, 'btnShared');
+    Assert.AreEqual(icsConvertible, lFinding.Status, lFinding.ErrorMessage + lFinding.Details.Text);
+    // btnHandlerClick(btnHandler): the VCL passes the button to its own event handler anyway
+    lFinding := FindFindingIn(lResult, 'btnHandler');
+    Assert.AreEqual(icsConvertible, lFinding.Status, lFinding.ErrorMessage + lFinding.Details.Text);
+    Assert.IsTrue(ContainsText(lFinding.Notes.Text, 'passed to the event handler btnHandlerClick'),
+      lFinding.Notes.Text);
+  finally
+    lConverter.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.ButtonStatesDrawLikeTheOriginal;
+const
+  cButtons: array [0 .. 1] of string = ('btnPress', 'btnSelect');
+  cStates: array [0 .. 1] of TRenderState = (rsPressed, rsSelected);
+  cStateProps: array [0 .. 1] of string = ('PressedImageIndex', 'SelectedImageIndex');
+  // fixture generator: the third sub-glyph of the 3-glyph strip, the fourth of the 4-glyph strip, and the up glyph
+  cStateColors: array [0 .. 1] of TColor = ($A05A0A, $961496);
+  cUpColor: TColor = $1464C8;
+var
+  lConverter: TImageListConverter;
+  lBefore, lAfter, lLists: string;
+  lOld, lNew: TBitmap;
+begin
+  lBefore := TFile.ReadAllText(WorkFile('GlyphStateForm.dfm'));
+  lConverter := RunGlyphConverter(False);
+  try
+    lAfter := DfmText(FindFileResult(lConverter, 'GlyphStateForm.dfm'));
+  finally
+    lConverter.Free;
+  end;
+  lLists := ExtractObjectBlock(lAfter, 'GlyphStateFormGlyphs16Collection') +
+    ExtractObjectBlock(lAfter, 'GlyphStateFormGlyphs16');
+  for var i := 0 to High(cButtons) do
+  begin
+    Assert.IsTrue(ContainsText(ExtractObjectBlock(lAfter, cButtons[i]), cStateProps[i] + ' = '),
+      ExtractObjectBlock(lAfter, cButtons[i]));
+    lOld := RenderButton(ExtractObjectBlock(lBefore, cButtons[i]), cButtons[i], True, cStates[i]);
+    try
+      lNew := RenderButton(lLists + ExtractObjectBlock(lAfter, cButtons[i]), cButtons[i], True, cStates[i]);
+      try
+        Assert.AreEqual('', CompareBitmaps(lOld, lNew), cButtons[i]);
+        Assert.IsTrue(CountColor(lOld, cStateColors[i]) > 0, cButtons[i] + ': the state glyph must be painted');
+        Assert.AreEqual(0, CountColor(lOld, cUpColor), cButtons[i] + ': the up glyph must not be painted');
+      finally
+        lNew.Free;
+      end;
+    finally
+      lOld.Free;
+    end;
   end;
 end;
 

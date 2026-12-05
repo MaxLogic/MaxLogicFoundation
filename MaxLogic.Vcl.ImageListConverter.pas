@@ -211,9 +211,14 @@ const
   cGlyphButtonClasses: array [0 .. 1] of string = ('TBitBtn', 'TSpeedButton');
 
   // Members whose use in code means the glyph or the image binding of a button is managed at runtime.
-  cGlyphMembers: array [0 .. 15] of string = ('glyph', 'numglyphs', 'images', 'imageindex', 'imagename',
+  cGlyphMembers: array [0 .. 16] of string = ('glyph', 'numglyphs', 'images', 'imageindex', 'imagename',
     'disabledimageindex', 'disabledimagename', 'hotimageindex', 'hotimagename', 'pressedimageindex',
-    'pressedimagename', 'selectedimageindex', 'selectedimagename', 'kind', 'action', 'assign');
+    'pressedimagename', 'selectedimageindex', 'selectedimagename', 'kind', 'action', 'assign', 'copyimage');
+
+  // DFM properties of a glyph button that already bind images; a converted glyph would compete with them.
+  cGlyphBindingProps: array [0 .. 11] of string = ('Images', 'ImageIndex', 'ImageName', 'DisabledImageIndex',
+    'DisabledImageName', 'HotImageIndex', 'HotImageName', 'PressedImageIndex', 'PressedImageName',
+    'SelectedImageIndex', 'SelectedImageName', 'Kind');
 
   // DFM properties of an inherited button that would override the converted glyph.
   cGlyphDfmProps: array [0 .. 14] of string = ('Glyph.Data', 'NumGlyphs', 'Images', 'ImageIndex', 'ImageName',
@@ -224,6 +229,9 @@ const
   cGlyphStateSuffixes: array [0 .. 3] of string = ('', '_Disabled', '_Pressed', '_Selected');
   cGlyphStateProperties: array [0 .. 3] of string = ('ImageIndex', 'DisabledImageIndex', 'PressedImageIndex',
     'SelectedImageIndex');
+
+  // qualifier of a name reached through a call or an index; the object behind it is unknown
+  cUnknownQualifier = '?';
 
   cGlyphListLeft = 8;
   cGlyphListTop = 8;
@@ -342,7 +350,9 @@ type
     fTokens: TArray<TPasToken>;
     fImageListVars: TDictionary<string, Integer>;
     fGlyphAccesses: TList<TGlyphAccess>;
+    fClasses: TStringList;
     fDecls: TDictionary<string, string>;
+    fDeclSets: TDictionary<string, string>;
     procedure CollectDeclarations;
   public
     constructor Create(const aFileName: string);
@@ -350,12 +360,18 @@ type
     function IsIdent(aIndex: Integer; const aText: string): Boolean;
     function IsSymbol(aIndex: Integer; const aText: string): Boolean;
     function TokenText(aIndex: Integer): string;
+    /// <summary>The type of the last declaration of aName in the unit, lower case; '' when none.</summary>
     function DeclaredType(const aName: string): string;
+    /// <summary>The types of all declarations of aName in the unit, lower case; empty when none.</summary>
+    function DeclaredTypes(const aName: string): TArray<string>;
     property FileName: string read fFileName;
     property Tokens: TArray<TPasToken> read fTokens;
     property ImageListVars: TDictionary<string, Integer> read fImageListVars;
     /// <summary>Glyph/NumGlyphs member uses, kept even when the tokens are released.</summary>
     property GlyphAccesses: TList<TGlyphAccess> read fGlyphAccesses;
+    /// <summary>Classes declared with an ancestor ("TName = class(TAncestor"), lower case, kept even when the
+    /// tokens are released.</summary>
+    property DeclaredClasses: TStringList read fClasses;
   end;
 
   TCodeOccurrence = record
@@ -510,7 +526,7 @@ begin
     isrActionLinked:
       Result := 'linked to an action (the action controls the image)';
     isrHasImages:
-      Result := 'button already uses an image list';
+      Result := 'button already has Images, an image index/name or a Kind';
     isrGlyphGeometry:
       Result := 'glyph bitmap unreadable or width not divisible by NumGlyphs';
     isrListConversionPending:
@@ -1303,11 +1319,16 @@ begin
   fFileName := aFileName;
   fImageListVars := TDictionary<string, Integer>.Create;
   fGlyphAccesses := TList<TGlyphAccess>.Create;
+  fClasses := TStringList.Create;
+  fClasses.Duplicates := dupIgnore;
+  fClasses.Sorted := True;
 end;
 
 destructor TPasUnitInfo.Destroy;
 begin
   fGlyphAccesses.Free;
+  fClasses.Free;
+  fDeclSets.Free;
   fDecls.Free;
   fImageListVars.Free;
   inherited;
@@ -1337,9 +1358,10 @@ procedure TPasUnitInfo.CollectDeclarations;
 var
   lNames: TList<string>;
   lIndex, lTypeIndex: Integer;
-  lTypeName: string;
+  lTypeName, lKey, lSet: string;
 begin
   fDecls := TDictionary<string, string>.Create;
+  fDeclSets := TDictionary<string, string>.Create;
   lNames := TList<string>.Create;
   try
     // name {, name} : Type[.Type] followed by ; ) = or 'read'
@@ -1371,7 +1393,15 @@ begin
           Break;
       end;
       for var lName in lNames do
-        fDecls.AddOrSetValue(LowerCase(lName), LowerCase(lTypeName));
+      begin
+        lKey := LowerCase(lName);
+        fDecls.AddOrSetValue(lKey, LowerCase(lTypeName));
+        // ';'-separated set of all declared types
+        if not fDeclSets.TryGetValue(lKey, lSet) then
+          fDeclSets.Add(lKey, LowerCase(lTypeName))
+        else if Pos(';' + LowerCase(lTypeName) + ';', ';' + lSet + ';') = 0 then
+          fDeclSets[lKey] := lSet + ';' + LowerCase(lTypeName);
+      end;
     end;
   finally
     lNames.Free;
@@ -1384,6 +1414,18 @@ begin
     CollectDeclarations;
   if not fDecls.TryGetValue(LowerCase(aName), Result) then
     Result := '';
+end;
+
+function TPasUnitInfo.DeclaredTypes(const aName: string): TArray<string>;
+var
+  lSet: string;
+begin
+  if fDecls = nil then
+    CollectDeclarations;
+  if fDeclSets.TryGetValue(LowerCase(aName), lSet) then
+    Result := lSet.Split([';'])
+  else
+    Result := nil;
 end;
 
 { ------------------------------------------------------------------------------------------------------------------ }
@@ -1813,7 +1855,9 @@ var
   lTokens: TArray<TPasToken>;
   lDepth, lIndex, lMatches: Integer;
 begin
-  // returns the first token after "TName = class(...)"
+  // returns the first token after "TName = class(...)". Headers that follow each other directly are the
+  // alternatives of a compiler conditional ({$IFDEF X} TName = class(TA) {$ELSE} TName = class(TB) {$ENDIF};
+  // the tokenizer drops directives); they count as one declaration whose body follows the last header.
   Result := -1;
   aDetail := '';
   lTokens := aUnit.Tokens;
@@ -1822,7 +1866,8 @@ begin
     if aUnit.IsIdent(i, aClassName) and aUnit.IsSymbol(i + 1, '=') and aUnit.IsIdent(i + 2, 'class') and
       aUnit.IsSymbol(i + 3, '(') then
     begin
-      Inc(lMatches);
+      if i <> Result then // Result is still -1 or the token after the previous header
+        Inc(lMatches);
       lDepth := 0;
       lIndex := i + 3;
       while lIndex < Length(lTokens) do
@@ -1884,6 +1929,10 @@ type
     procedure AnalyseCodeOccurrence(aCandidate: TCandidate; const aOcc: TCodeOccurrence; aOwningUnit: Boolean);
     procedure AnalyseGlyphCandidate(aCandidate: TCandidate);
     procedure AnalyseGlyphOccurrence(aCandidate: TCandidate; const aOcc: TCodeOccurrence);
+    function GlyphOccurrenceApplies(aCandidate: TCandidate; const aOcc: TCodeOccurrence;
+      aOwningUnit: TPasUnitInfo): Boolean;
+    function UnitDeclaresDescendant(aUnit: TPasUnitInfo; const aClassName: string): Boolean;
+    function IsFormEventHandler(aCandidate: TCandidate; const aRoutine: string): Boolean;
     function ResolveClassForRef(const aClassName: string; out aResolvedVia: string): TClass;
     function InheritsFromClassName(const aClassName, aAncestor: string): Boolean;
     function InheritanceScopeContains(aIsInline: Boolean; const aScopeClass, aOwnerClass: string;
@@ -2333,6 +2382,7 @@ begin
         while aUnit.IsSymbol(lTypeIndex + 1, '.') and (lTypeIndex + 2 < lCount) do
           Inc(lTypeIndex, 2);
         State.fClassAncestors.AddOrSetValue(LowerCase(lTokens[i].Text), LowerCase(lTokens[lTypeIndex].Text));
+        aUnit.fClasses.Add(LowerCase(lTokens[i].Text));
       end;
 
       // routines with a TImageList-typed parameter
@@ -2405,7 +2455,9 @@ begin
         lOcc.UnitInfo := aUnit;
         lOcc.TokenIndex := i;
         if aUnit.IsSymbol(i - 1, '.') and (i >= 2) and (lTokens[i - 2].Kind = ptkIdent) then
-          lOcc.Qualifier := LowerCase(lTokens[i - 2].Text);
+          lOcc.Qualifier := LowerCase(lTokens[i - 2].Text)
+        else if aUnit.IsSymbol(i - 1, '.') then
+          lOcc.Qualifier := cUnknownQualifier; // GetForm().Name, Forms[i].Name
         if not State.fOccurrences.TryGetValue(lKey, lList) then
         begin
           lList := TList<TCodeOccurrence>.Create;
@@ -2627,7 +2679,7 @@ begin
       lIsOwningUnit := (lUnit <> nil) and (lOcc.UnitInfo = lUnit);
       if lIsOwningUnit then
       begin
-        if (lOcc.Qualifier <> '') and (lOcc.Qualifier <> 'self') and
+        if (lOcc.Qualifier <> '') and (lOcc.Qualifier <> cUnknownQualifier) and (lOcc.Qualifier <> 'self') and
           (aCandidate.fOwnerNames.IndexOf(lOcc.Qualifier) < 0) then
           Continue;
         if lOcc.TokenIndex = aCandidate.fFieldTokenIndex then
@@ -2849,8 +2901,9 @@ var
   lUnit: TPasUnitInfo;
   lInherited: TStringList;
   lParts: TArray<string>;
-  lResolved, lIsOwningUnit: Boolean;
+  lResolved: Boolean;
   lOccurrences: TList<TCodeOccurrence>;
+  lLine: Integer;
 begin
   lFinding := aCandidate.fFinding;
   lKey := LowerCase(aCandidate.fObj.Name);
@@ -2876,9 +2929,15 @@ begin
     if SameText(lProp.Path, 'Action') then
       lFinding.AddSkip(isrActionLinked, Format('%s(%d): %s.Action = %s', [aCandidate.fDoc.FileName,
         lProp.Line + 1, aCandidate.fObj.Name, lProp.Value]))
-    else if SameText(lProp.Path, 'Images') then
-      lFinding.AddSkip(isrHasImages, Format('%s(%d): %s.Images = %s', [aCandidate.fDoc.FileName, lProp.Line + 1,
-        aCandidate.fObj.Name, lProp.Value]));
+  end;
+  // Images, an image index or name (they would compete with the new binding) or a Kind; read from the DFM lines,
+  // because the reference list above holds identifier values only
+  for var lPropName in cGlyphBindingProps do
+  begin
+    lLine := FindOwnPropertyLine(aCandidate.fDoc, aCandidate.fObj, lPropName);
+    if lLine >= 0 then
+      lFinding.AddSkip(isrHasImages, Format('%s(%d): %s.%s', [aCandidate.fDoc.FileName, lLine + 1,
+        aCandidate.fObj.Name, Trim(aCandidate.fDoc.Lines[lLine])]));
   end;
 
   if aCandidate.fGlyphEndLine < 0 then
@@ -2918,32 +2977,57 @@ begin
 
   if State.fOccurrences.TryGetValue(lKey, lOccurrences) then
     for var lOcc in lOccurrences do
-    begin
-      lIsOwningUnit := (lUnit <> nil) and (lOcc.UnitInfo = lUnit);
-      if lIsOwningUnit then
-      begin
-        if (lOcc.Qualifier <> '') and (lOcc.Qualifier <> 'self') and
-          (aCandidate.fOwnerNames.IndexOf(lOcc.Qualifier) < 0) then
-          Continue;
-      end else if (lOcc.Qualifier = '') or (aCandidate.fOwnerNames.IndexOf(lOcc.Qualifier) < 0) then
-        Continue;
-      AnalyseGlyphOccurrence(aCandidate, lOcc);
-    end;
+      if GlyphOccurrenceApplies(aCandidate, lOcc, lUnit) then
+        AnalyseGlyphOccurrence(aCandidate, lOcc);
 
   // Glyph/NumGlyphs used on something that is not a component of this form (Sender, casts, loops over
-  // Components): any button of the form may be affected
-  if lUnit <> nil then
-    for var lAccess in lUnit.GlyphAccesses do
-      if (lAccess.Receiver = '') or (aCandidate.fDoc.FindObject(lAccess.Receiver) = nil) then
-        lFinding.AddSkip(isrGlyphInCode, Format('%s(%d): %s used on %s, which is not a component of %s', [
-          lUnit.FileName, lAccess.Line, lAccess.Member, IfThen(lAccess.Receiver = '', 'an expression',
-          lAccess.Receiver), aCandidate.fDoc.Root.Name]));
+  // Components) in the form's unit or in a unit of a descendant class: any button of the form may be affected
+  for var lScanUnit in State.fUnits do
+    if (lScanUnit = lUnit) or UnitDeclaresDescendant(lScanUnit, aCandidate.fDoc.Root.ObjClassName) then
+      for var lAccess in lScanUnit.GlyphAccesses do
+        if (lAccess.Receiver = '') or (aCandidate.fDoc.FindObject(lAccess.Receiver) = nil) then
+          lFinding.AddSkip(isrGlyphInCode, Format('%s(%d): %s used on %s, which is not a component of %s', [
+            lScanUnit.FileName, lAccess.Line, lAccess.Member, IfThen(lAccess.Receiver = '', 'an expression',
+            lAccess.Receiver), aCandidate.fDoc.Root.Name]));
+end;
+
+function TConverterAccess.UnitDeclaresDescendant(aUnit: TPasUnitInfo; const aClassName: string): Boolean;
+begin
+  // a class of the unit inherits from aClassName (the class itself does not count)
+  for var lClass in aUnit.DeclaredClasses do
+    if not SameText(lClass, aClassName) and InheritsFromClassName(lClass, aClassName) then
+      Exit(True);
+  Result := False;
+end;
+
+function TConverterAccess.GlyphOccurrenceApplies(aCandidate: TCandidate; const aOcc: TCodeOccurrence;
+  aOwningUnit: TPasUnitInfo): Boolean;
+var
+  lOwnerClass: string;
+  lTypes: TArray<string>;
+begin
+  // a false conversion is worse than a false skip: a reference counts unless it provably names another object
+  lOwnerClass := aCandidate.fDoc.Root.ObjClassName;
+  // unqualified: code of the form class itself or of a descendant class
+  if (aOcc.Qualifier = '') or (aOcc.Qualifier = 'self') then
+    Exit((aOcc.UnitInfo = aOwningUnit) or UnitDeclaresDescendant(aOcc.UnitInfo, lOwnerClass));
+  if (aOcc.Qualifier = cUnknownQualifier) or (aCandidate.fOwnerNames.IndexOf(aOcc.Qualifier) >= 0) then
+    Exit(True);
+  // Form.btnName: the qualifier names this form when it is declared as the form class or a descendant; without
+  // a declaration in the unit (inherited field, global of another unit) it may name this form
+  lTypes := aOcc.UnitInfo.DeclaredTypes(aOcc.Qualifier);
+  if lTypes = nil then
+    Exit(True);
+  for var lType in lTypes do
+    if InheritsFromClassName(lType, lOwnerClass) then
+      Exit(True);
+  Result := False;
 end;
 
 procedure TConverterAccess.AnalyseGlyphOccurrence(aCandidate: TCandidate; const aOcc: TCodeOccurrence);
 var
   lUnit: TPasUnitInfo;
-  lIndex, lBack, lDepth, lScan: Integer;
+  lIndex, lStart, lBack, lDepth, lScan: Integer;
   lWhere, lMember, lRoutine, lTarget: string;
   lFinding: TImageListFinding;
 begin
@@ -2956,8 +3040,38 @@ begin
   if lUnit.IsSymbol(lIndex + 1, ':') then
     Exit;
 
-  lBack := lIndex - 1;
-  while (lBack >= 0) and (lIndex - lBack < 32) do
+  // the expression starts at the qualifier chain: Form1.btnOne, GetForm().btnOne, Forms[i].btnOne
+  lStart := lIndex;
+  while lUnit.IsSymbol(lStart - 1, '.') and (lStart >= 2) do
+  begin
+    lScan := lStart - 2;
+    if lUnit.IsSymbol(lScan, ')') or lUnit.IsSymbol(lScan, ']') then
+    begin
+      lDepth := 0;
+      while lScan >= 0 do
+      begin
+        if lUnit.IsSymbol(lScan, ')') or lUnit.IsSymbol(lScan, ']') then
+          Inc(lDepth)
+        else if lUnit.IsSymbol(lScan, '(') or lUnit.IsSymbol(lScan, '[') then
+        begin
+          Dec(lDepth);
+          if lDepth = 0 then
+            Break;
+        end;
+        Dec(lScan);
+      end;
+      if lScan < 0 then
+        Break;
+      // the call or index belongs to the name before it; a bare parenthesis starts the expression itself
+      if (lScan >= 1) and (lUnit.Tokens[lScan - 1].Kind = ptkIdent) then
+        Dec(lScan);
+    end else if lUnit.Tokens[lScan].Kind <> ptkIdent then
+      Break;
+    lStart := lScan;
+  end;
+
+  lBack := lStart - 1;
+  while (lBack >= 0) and (lStart - lBack < 32) do
   begin
     if lUnit.IsSymbol(lBack, ';') or lUnit.IsIdent(lBack, 'begin') or lUnit.IsIdent(lBack, 'do') or
       lUnit.IsIdent(lBack, 'then') or lUnit.IsIdent(lBack, 'else') then
@@ -2984,11 +3098,11 @@ begin
     Exit;
   end;
 
-  if lUnit.IsSymbol(lIndex - 1, ':=') then
+  if lUnit.IsSymbol(lStart - 1, ':=') then
   begin
     lTarget := '';
-    if (lIndex >= 2) and (lUnit.Tokens[lIndex - 2].Kind = ptkIdent) then
-      lTarget := lUnit.TokenText(lIndex - 2);
+    if (lStart >= 2) and (lUnit.Tokens[lStart - 2].Kind = ptkIdent) then
+      lTarget := lUnit.TokenText(lStart - 2);
     if SameText(lTarget, 'ActiveControl') or SameText(lTarget, 'FocusControl') then
       lFinding.AddNote(Format('%s: %s := %s', [lWhere, lTarget, aCandidate.fObj.Name]))
     else
@@ -2997,11 +3111,11 @@ begin
     Exit;
   end;
 
-  if lUnit.IsSymbol(lIndex - 1, '(') or lUnit.IsSymbol(lIndex - 1, ',') or lUnit.IsSymbol(lIndex - 1, '[') then
+  if lUnit.IsSymbol(lStart - 1, '(') or lUnit.IsSymbol(lStart - 1, ',') or lUnit.IsSymbol(lStart - 1, '[') then
   begin
     lRoutine := '';
     lDepth := 0;
-    lScan := lIndex - 1;
+    lScan := lStart - 1;
     while lScan >= 0 do
     begin
       if lUnit.IsSymbol(lScan, ')') or lUnit.IsSymbol(lScan, ']') then
@@ -3022,9 +3136,34 @@ begin
       lRoutine := lUnit.TokenText(lScan - 1);
     if SameText(lRoutine, 'Assigned') or SameText(lRoutine, 'FreeAndNil') then
       Exit;
+    // btnOkClick(btnOk): the VCL passes the button to its event handlers anyway
+    if (lRoutine <> '') and IsFormEventHandler(aCandidate, lRoutine) then
+    begin
+      lFinding.AddNote(Format('%s: %s passed to the event handler %s', [lWhere, aCandidate.fObj.Name, lRoutine]));
+      Exit;
+    end;
     lFinding.AddSkip(isrPassedInCode, Format('%s: %s passed to %s', [lWhere, aCandidate.fObj.Name,
       IfThen(lRoutine = '', 'an expression', lRoutine)]));
   end;
+end;
+
+function TConverterAccess.IsFormEventHandler(aCandidate: TCandidate; const aRoutine: string): Boolean;
+var
+  lOwnerClass, lName: string;
+begin
+  // assigned to an On* event in the DFM of this form or of a descendant; glyph changes through Sender in their
+  // units block the form (see AnalyseGlyphCandidate)
+  lOwnerClass := aCandidate.fDoc.Root.ObjClassName;
+  for var lDoc in State.fDocs do
+    if (lDoc.Root <> nil) and InheritsFromClassName(lDoc.Root.ObjClassName, lOwnerClass) then
+      for var lObj in lDoc.Objects do
+        for var lProp in lObj.Props do
+        begin
+          lName := lProp.Path.Substring(lProp.Path.LastIndexOf('.') + 1);
+          if StartsText('On', lName) and SameText(lProp.Value, aRoutine) then
+            Exit(True);
+        end;
+  Result := False;
 end;
 
 function TConverterAccess.UniqueCollectionName(aDoc: TDfmDocument; aUnit: TPasUnitInfo; const aListName: string;

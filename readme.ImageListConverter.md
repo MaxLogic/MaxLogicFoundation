@@ -119,13 +119,19 @@ A button is skipped, with the reason in the report, when:
 
 | Reason key | Rule |
 | --- | --- |
-| `glyph-changed-in-code` | Code uses a glyph or image member of the button (`Glyph`, `NumGlyphs`, `Images`, `ImageIndex`, `Kind`, `Action`, `Assign` and the like), or changes `Glyph`/`NumGlyphs` on an expression the tool cannot attribute, for example `TSpeedButton(Sender).Glyph`; the latter blocks every button of the form. |
-| `passed-in-code` | The button is assigned to a variable or passed to a routine other than `Assigned`/`FreeAndNil`. Assigning it to `ActiveControl` or `FocusControl` is allowed. |
+| `glyph-changed-in-code` | Code uses a glyph or image member of the button (`Glyph`, `NumGlyphs`, `CopyImage`, `Images`, `ImageIndex`, `Kind`, `Action`, `Assign` and the like), or changes `Glyph`/`NumGlyphs` on an expression the tool cannot attribute, for example `TSpeedButton(Sender).Glyph`; the latter blocks every button of the form. |
+| `passed-in-code` | The button, also as `Form.Button`, is assigned to a variable or passed to a routine other than `Assigned`/`FreeAndNil` or an event handler of the form (`btnOkClick(btnOk)`, an `On*` value in the DFM of the form or a descendant). Assigning it to `ActiveControl` or `FocusControl` is allowed. |
 | `action-linked` | The button has an `Action`; the action can supply its own image. |
-| `has-images` | The button already has `Images`. |
+| `has-images` | The button already stores `Images`, an image index or name, or a `Kind`. |
 | `glyph-geometry` | The bitmap cannot be read, or its width is not a multiple of `NumGlyphs`. |
 | `list-conversion-pending` | The same file also has image lists to convert in this run; run the tool again after applying them. |
 | `visual-inheritance`, `with-statement`, `no-unit` | As for image lists; a descendant form or inline frame that overrides a glyph property skips the button. |
+
+Code counts as using a button when it names it in the form's unit or in the unit of a descendant class, or
+qualifies it with an expression that may be the form: a form variable, a variable, parameter or field declared
+as the form class or a descendant, a name without a declaration in that unit, or a call or index
+(`Forms[i].btnOk`). A qualifier declared as another class is ignored. A class header written twice in a compiler
+conditional (`{$IFDEF X} TForm1 = class(TBaseForm) {$ELSE} TForm1 = class(TForm) {$ENDIF}`) is supported.
 
 Each new list goes through the verification above, against an image list built from the legacy glyph the
 same way the VCL builds it.
