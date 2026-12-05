@@ -8,6 +8,9 @@ the images scale with the monitor DPI.
 The tool is offline and conservative: it converts a list only when nothing in the scanned code depends on
 `TImageList`-specific behaviour, and it verifies every conversion pixel by pixel before anything is written.
 
+With `--glyphs` it also moves the `Glyph` bitmaps of `TBitBtn` and `TSpeedButton` into one
+`TVirtualImageList` per form and glyph size, so button symbols scale too (see [Button glyphs](#button-glyphs)).
+
 ## Usage
 
 ```
@@ -23,6 +26,8 @@ ImageListConverter [options] <folder-or-file> [<folder-or-file> ...]
 | `--include <mask>` | Only convert DFMs whose name matches (repeatable, `;` separates masks). |
 | `--exclude <mask>` | Never convert DFMs whose name matches (repeatable, `;` separates masks). |
 | `--allow-unknown-refs` | Also convert lists referenced from unknown/third-party properties (still reported). |
+| `--glyphs` | Also convert `TBitBtn`/`TSpeedButton` glyphs (off by default). |
+| `--no-imagelists` | Leave `TImageList` components alone; only valid together with `--glyphs`. |
 
 Folders are scanned recursively for `*.dfm`; every `*.pas` below the inputs is read for code analysis.
 Binary DFMs are reported as skipped. Exit codes: `0` no errors, `1` conversion or verification errors,
@@ -90,6 +95,48 @@ Every convertible list is verified, in dry runs and before writing:
    reported; anything above 1 fails the list, and then nothing is written for that file.
 
 The report shows the maximum difference per list and, for a non-zero difference, where it occurred.
+
+## Button glyphs
+
+With `--glyphs`, every `TBitBtn` and `TSpeedButton` with a stored `Glyph.Data` is a candidate. Other
+classes with a glyph (for example `TJvSpeedButton`) are listed as "not converted". Buttons without a stored
+glyph, such as `TBitBtn` with a `Kind`, already draw a scaled symbol and are not touched.
+
+What a conversion changes:
+
+- The glyph bitmap is split into its sub-glyphs (`NumGlyphs`). Each sub-glyph becomes an image as the VCL
+  builds it for drawing: the bottom-left pixel is the transparent colour, and a missing state falls back to
+  the up image. Images go into one `TImageCollection` + `TVirtualImageList` pair per form and sub-glyph
+  size, named `<Form>Glyphs<W>` (square) or `<Form>Glyphs<W>x<H>`, plus `Collection`; names are made unique.
+  Identical images are stored once; each image is named after the first button that uses it, with
+  `_Disabled`, `_Pressed` or `_Selected` for the other states.
+- In the button, `Glyph.Data` and `NumGlyphs` are replaced by `Images = <list>` and `ImageIndex`, plus
+  `DisabledImageIndex`, `PressedImageIndex` and `SelectedImageIndex` for the states the strip contains.
+- The new components are appended at the end of the form, their fields are inserted at the start of the
+  form class, and the `uses` clause is extended as for image lists.
+
+A button is skipped, with the reason in the report, when:
+
+| Reason key | Rule |
+| --- | --- |
+| `glyph-changed-in-code` | Code uses a glyph or image member of the button (`Glyph`, `NumGlyphs`, `Images`, `ImageIndex`, `Kind`, `Action`, `Assign` and the like), or changes `Glyph`/`NumGlyphs` on an expression the tool cannot attribute, for example `TSpeedButton(Sender).Glyph`; the latter blocks every button of the form. |
+| `passed-in-code` | The button is assigned to a variable or passed to a routine other than `Assigned`/`FreeAndNil`. Assigning it to `ActiveControl` or `FocusControl` is allowed. |
+| `action-linked` | The button has an `Action`; the action can supply its own image. |
+| `has-images` | The button already has `Images`. |
+| `glyph-geometry` | The bitmap cannot be read, or its width is not a multiple of `NumGlyphs`. |
+| `list-conversion-pending` | The same file also has image lists to convert in this run; run the tool again after applying them. |
+| `visual-inheritance`, `with-statement`, `no-unit` | As for image lists; a descendant form or inline frame that overrides a glyph property skips the button. |
+
+Each new list goes through the verification above, against an image list built from the legacy glyph the
+same way the VCL builds it.
+
+Limitations:
+
+- `NumGlyphs` counts only when stored in the DFM. At runtime the VCL streams `Glyph.Data` into the existing
+  bitmap and does not guess the count, so a wide strip without `NumGlyphs` stays one wide image.
+- A disabled glyph with `NumGlyphs > 1`: the VCL recolours white, grey and the transparent colour to the
+  current button colours; the converted image keeps the original colours.
+- A single glyph without a disabled image: the VCL draws it embossed, the virtual list greys it out.
 
 ## Limitations
 

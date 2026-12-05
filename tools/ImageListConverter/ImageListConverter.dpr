@@ -1,6 +1,7 @@
 program ImageListConverter;
 
-{ Converts design-time TImageList components in text DFM/PAS pairs into TImageCollection + TVirtualImageList.
+{ Converts design-time TImageList components in text DFM/PAS pairs into TImageCollection + TVirtualImageList, and
+  optionally TBitBtn/TSpeedButton glyphs into a TVirtualImageList per form.
   Dry run by default; see ..\..\readme.ImageListConverter.md. }
 
 {$APPTYPE CONSOLE}
@@ -34,6 +35,8 @@ begin
   Writeln('  --include <mask>       only convert DFMs matching the mask (repeatable, ";" separates masks)');
   Writeln('  --exclude <mask>       never convert DFMs matching the mask (repeatable, ";" separates masks)');
   Writeln('  --allow-unknown-refs   convert lists referenced by unknown/third-party properties (reported)');
+  Writeln('  --glyphs               also move TBitBtn/TSpeedButton glyphs into a TVirtualImageList per form');
+  Writeln('  --no-imagelists        do not convert TImageList components (use with --glyphs)');
   Writeln('  --help                 show this help');
   Writeln;
   Writeln('Exit codes: 0 = no errors, 1 = conversion or verification errors, 2 = usage or fatal error.');
@@ -71,6 +74,10 @@ begin
         lOptions.Backup := True
       else if SameText(lArg, '--allow-unknown-refs') then
         lOptions.AllowUnknownRefs := True
+      else if SameText(lArg, '--glyphs') then
+        lOptions.ConvertGlyphs := True
+      else if SameText(lArg, '--no-imagelists') then
+        lOptions.ConvertImageLists := False
       else if SameText(lArg, '--report') or SameText(lArg, '--include') or SameText(lArg, '--exclude') then
       begin
         if lIndex = ParamCount then
@@ -100,6 +107,11 @@ begin
     end;
     if lOptions.Backup and not lOptions.Apply then
       Writeln('Note: --backup has no effect without --apply.');
+    if not (lOptions.ConvertImageLists or lOptions.ConvertGlyphs) then
+    begin
+      Writeln(ErrOutput, '--no-imagelists without --glyphs leaves nothing to convert.');
+      Exit(cExitUsage);
+    end;
 
     lConverter := TImageListConverter.Create(lOptions);
     try

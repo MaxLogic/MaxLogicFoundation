@@ -27,7 +27,13 @@ type
     isrVisualInheritance,
     isrEventHandler,
     isrNoUnit,
-    isrFieldDeclaration);
+    isrFieldDeclaration,
+    isrGlyphInCode,
+    isrPassedInCode,
+    isrActionLinked,
+    isrHasImages,
+    isrGlyphGeometry,
+    isrListConversionPending);
   TImageListSkipReasons = set of TImageListSkipReason;
 
   TImageListFinding = class
@@ -47,6 +53,8 @@ type
     fMaxPixelDiff: Integer;
     fVerificationPath: string;
     fErrorMessage: string;
+    fIsGlyph: Boolean;
+    fTargetListName: string;
     fDetails: TStringList;
     fNotes: TStringList;
   public
@@ -72,6 +80,10 @@ type
     property MaxPixelDiff: Integer read fMaxPixelDiff write fMaxPixelDiff;
     property VerificationPath: string read fVerificationPath write fVerificationPath;
     property ErrorMessage: string read fErrorMessage write fErrorMessage;
+    /// <summary>True for a button glyph (TBitBtn/TSpeedButton) instead of an image list.</summary>
+    property IsGlyph: Boolean read fIsGlyph write fIsGlyph;
+    /// <summary>Glyph findings: the TVirtualImageList the button uses after the conversion.</summary>
+    property TargetListName: string read fTargetListName write fTargetListName;
     /// <summary>Evidence for skip reasons and errors (file:line plus what was found).</summary>
     property Details: TStringList read fDetails;
     /// <summary>Informational notes that did not block the conversion.</summary>
@@ -108,6 +120,10 @@ type
     Apply: Boolean;
     Backup: Boolean;
     AllowUnknownRefs: Boolean;
+    /// <summary>Converts design-time TImageList components (default True).</summary>
+    ConvertImageLists: Boolean;
+    /// <summary>Moves TBitBtn/TSpeedButton glyphs into a TVirtualImageList per form (default False).</summary>
+    ConvertGlyphs: Boolean;
     IncludeMasks: TArray<string>;
     ExcludeMasks: TArray<string>;
     class function Default: TImageListConverterOptions; static;
@@ -155,7 +171,8 @@ function CheckImageListPropertyType(const aClassName, aPropertyPath: string; out
 implementation
 
 uses
-  System.Character, System.Generics.Defaults, System.IOUtils, System.JSON, System.Masks, System.Math, System.StrUtils, System.TypInfo,
+  System.Character, System.Generics.Defaults, System.IOUtils, System.JSON, System.Masks, System.Math, System.StrUtils,
+  System.Types, System.TypInfo,
   Winapi.ActiveX, Winapi.CommCtrl, Winapi.Windows,
   Vcl.ActnCtrls, Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.ActnPopup, Vcl.BaseImageCollection, Vcl.ButtonGroup,
   Vcl.Buttons, Vcl.CategoryButtons, Vcl.ComCtrls, Vcl.Controls, Vcl.DBCtrls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Graphics,
@@ -190,6 +207,27 @@ const
     'smallimages', 'stateimages', 'submenuimages', 'groupheaderimages', 'largedisabledimages', 'icons');
 
   cOtherImageListClassHints: array [0 .. 2] of string = ('imagelist', 'imagecollection', 'iconlist');
+
+  cGlyphButtonClasses: array [0 .. 1] of string = ('TBitBtn', 'TSpeedButton');
+
+  // Members whose use in code means the glyph or the image binding of a button is managed at runtime.
+  cGlyphMembers: array [0 .. 15] of string = ('glyph', 'numglyphs', 'images', 'imageindex', 'imagename',
+    'disabledimageindex', 'disabledimagename', 'hotimageindex', 'hotimagename', 'pressedimageindex',
+    'pressedimagename', 'selectedimageindex', 'selectedimagename', 'kind', 'action', 'assign');
+
+  // DFM properties of an inherited button that would override the converted glyph.
+  cGlyphDfmProps: array [0 .. 14] of string = ('Glyph.Data', 'NumGlyphs', 'Images', 'ImageIndex', 'ImageName',
+    'DisabledImageIndex', 'DisabledImageName', 'HotImageIndex', 'HotImageName', 'PressedImageIndex',
+    'PressedImageName', 'SelectedImageIndex', 'SelectedImageName', 'Kind', 'Action');
+
+  // Sub-glyph order of a glyph strip (TButtonState order in Vcl.Buttons) and the matching button properties.
+  cGlyphStateSuffixes: array [0 .. 3] of string = ('', '_Disabled', '_Pressed', '_Selected');
+  cGlyphStateProperties: array [0 .. 3] of string = ('ImageIndex', 'DisabledImageIndex', 'PressedImageIndex',
+    'SelectedImageIndex');
+
+  cGlyphListLeft = 8;
+  cGlyphListTop = 8;
+  cGlyphListSpacing = 112;
 
 type
   { ---------------------------------------------------------------------------------------------------------------- }
@@ -291,11 +329,19 @@ type
     Line: Integer;
   end;
 
+  TGlyphAccess = record
+    Member: string;
+    /// <summary>Lower-case identifier before the dot; empty for a cast, call result or bare use.</summary>
+    Receiver: string;
+    Line: Integer;
+  end;
+
   TPasUnitInfo = class
   private
     fFileName: string;
     fTokens: TArray<TPasToken>;
     fImageListVars: TDictionary<string, Integer>;
+    fGlyphAccesses: TList<TGlyphAccess>;
     fDecls: TDictionary<string, string>;
     procedure CollectDeclarations;
   public
@@ -308,6 +354,8 @@ type
     property FileName: string read fFileName;
     property Tokens: TArray<TPasToken> read fTokens;
     property ImageListVars: TDictionary<string, Integer> read fImageListVars;
+    /// <summary>Glyph/NumGlyphs member uses, kept even when the tokens are released.</summary>
+    property GlyphAccesses: TList<TGlyphAccess> read fGlyphAccesses;
   end;
 
   TCodeOccurrence = record
@@ -328,6 +376,14 @@ type
     fFileResult: TImageListFileResult;
     fOwnerNames: TStringList;
     fFieldTokenIndex: Integer;
+    // glyph candidates (TBitBtn/TSpeedButton)
+    fIsGlyph: Boolean;
+    fGlyph: TBitmap;
+    fNumGlyphs: Integer;
+    fGlyphLine: Integer;
+    fGlyphEndLine: Integer;
+    fNumGlyphsLine: Integer;
+    fImageIndexes: array [0 .. 3] of Integer;
   public
     constructor Create;
     destructor Destroy; override;
@@ -348,6 +404,7 @@ type
     fClassAncestors: TDictionary<string, string>;
     fImageListParamRoutines: TDictionary<string, string>;
     fInheritedListObjects: TObjectDictionary<string, TStringList>;
+    fInheritedGlyphObjects: TObjectDictionary<string, TStringList>;
     fInverse: PPremultiplyInverse;
     fInverseReady: Boolean;
     fUseThemedEmulation: Boolean;
@@ -406,6 +463,18 @@ begin
       Result := 'no-unit';
     isrFieldDeclaration:
       Result := 'field-declaration';
+    isrGlyphInCode:
+      Result := 'glyph-changed-in-code';
+    isrPassedInCode:
+      Result := 'passed-in-code';
+    isrActionLinked:
+      Result := 'action-linked';
+    isrHasImages:
+      Result := 'has-images';
+    isrGlyphGeometry:
+      Result := 'glyph-geometry';
+    isrListConversionPending:
+      Result := 'list-conversion-pending';
   else
     Result := 'unknown';
   end;
@@ -434,6 +503,18 @@ begin
       Result := 'no matching .pas unit';
     isrFieldDeclaration:
       Result := 'field declaration not found or not a single-name declaration';
+    isrGlyphInCode:
+      Result := 'glyph, image or action properties changed in code';
+    isrPassedInCode:
+      Result := 'button passed to a routine or assigned in code (needs manual review)';
+    isrActionLinked:
+      Result := 'linked to an action (the action controls the image)';
+    isrHasImages:
+      Result := 'button already uses an image list';
+    isrGlyphGeometry:
+      Result := 'glyph bitmap unreadable or width not divisible by NumGlyphs';
+    isrListConversionPending:
+      Result := 'file also converts image lists in this run; run again to convert glyphs';
   else
     Result := 'unknown';
   end;
@@ -758,6 +839,8 @@ begin
   Result.Apply := False;
   Result.Backup := False;
   Result.AllowUnknownRefs := False;
+  Result.ConvertImageLists := True;
+  Result.ConvertGlyphs := False;
   Result.IncludeMasks := nil;
   Result.ExcludeMasks := nil;
 end;
@@ -1219,10 +1302,12 @@ begin
   inherited Create;
   fFileName := aFileName;
   fImageListVars := TDictionary<string, Integer>.Create;
+  fGlyphAccesses := TList<TGlyphAccess>.Create;
 end;
 
 destructor TPasUnitInfo.Destroy;
 begin
+  fGlyphAccesses.Free;
   fDecls.Free;
   fImageListVars.Free;
   inherited;
@@ -1313,10 +1398,17 @@ begin
   fOwnerNames.Duplicates := dupIgnore;
   fOwnerNames.Sorted := True;
   fFieldTokenIndex := -1;
+  fNumGlyphs := 1;
+  fGlyphLine := -1;
+  fGlyphEndLine := -1;
+  fNumGlyphsLine := -1;
+  for var i := Low(fImageIndexes) to High(fImageIndexes) do
+    fImageIndexes[i] := -1;
 end;
 
 destructor TCandidate.Destroy;
 begin
+  fGlyph.Free;
   fOwnerNames.Free;
   inherited;
 end;
@@ -1334,12 +1426,14 @@ begin
   fClassAncestors := TDictionary<string, string>.Create;
   fImageListParamRoutines := TDictionary<string, string>.Create;
   fInheritedListObjects := TObjectDictionary<string, TStringList>.Create([doOwnsValues]);
+  fInheritedGlyphObjects := TObjectDictionary<string, TStringList>.Create([doOwnsValues]);
 end;
 
 destructor TConverterState.Destroy;
 begin
   if fInverse <> nil then
     Dispose(fInverse);
+  fInheritedGlyphObjects.Free;
   fInheritedListObjects.Free;
   fImageListParamRoutines.Free;
   fClassAncestors.Free;
@@ -1566,6 +1660,205 @@ begin
 end;
 
 { ------------------------------------------------------------------------------------------------------------------ }
+{ Button glyph helpers                                                                                              }
+{ ------------------------------------------------------------------------------------------------------------------ }
+
+function IsGlyphButtonClass(const aClassName: string): Boolean;
+begin
+  Result := ArrayContainsText(cGlyphButtonClasses, aClassName);
+end;
+
+function FindOwnPropertyLine(aDoc: TDfmDocument; aObj: TDfmObjectInfo; const aPropName: string): Integer;
+var
+  lIndent, lLine: string;
+begin
+  // own properties sit two spaces deeper than the object header; deeper lines belong to children, collection
+  // items or continued values
+  lIndent := aObj.Indent + '  ';
+  for var i := aObj.HeaderLine + 1 to aObj.EndLine - 1 do
+  begin
+    lLine := aDoc.Lines[i];
+    if (LeadingWhitespace(lLine) = lIndent) and StartsText(aPropName + ' =', Copy(lLine, Length(lIndent) + 1,
+      MaxInt)) then
+      Exit(i);
+  end;
+  Result := -1;
+end;
+
+function LoadCandidateGlyph(aCandidate: TCandidate; out aError: string): Boolean;
+var
+  sb: TStringBuilder;
+  lText: string;
+  lButton: TSpeedButton;
+  lInput: TBytesStream;
+  lBinary: TMemoryStream;
+  lReader: TReader;
+begin
+  // the glyph goes through the real streaming code, so NumGlyphs ends up as at runtime: Glyph.Data is read into the
+  // existing bitmap, which bypasses the NumGlyphs detection of TButtonGlyph.SetGlyph; only a stored NumGlyphs counts
+  aError := '';
+  sb := TStringBuilder.Create;
+  try
+    sb.Append('object GlyphSource: TSpeedButton').Append(#13#10);
+    for var i := aCandidate.fGlyphLine to aCandidate.fGlyphEndLine do
+      sb.Append(aCandidate.fDoc.Lines[i]).Append(#13#10);
+    if aCandidate.fNumGlyphsLine >= 0 then
+      sb.Append(aCandidate.fDoc.Lines[aCandidate.fNumGlyphsLine]).Append(#13#10);
+    sb.Append('end').Append(#13#10);
+    lText := sb.ToString;
+  finally
+    sb.Free;
+  end;
+  lButton := TSpeedButton.Create(nil);
+  try
+    lInput := TBytesStream.Create(TEncoding.UTF8.GetPreamble + TEncoding.UTF8.GetBytes(lText));
+    lBinary := TMemoryStream.Create;
+    try
+      try
+        ObjectTextToBinary(lInput, lBinary);
+        lBinary.Position := 0;
+        lReader := TReader.Create(lBinary, 4096);
+        try
+          lReader.ReadRootComponent(lButton);
+        finally
+          lReader.Free;
+        end;
+      except
+        on e: Exception do
+        begin
+          aError := e.Message;
+          Exit(False);
+        end;
+      end;
+    finally
+      lBinary.Free;
+      lInput.Free;
+    end;
+    FreeAndNil(aCandidate.fGlyph);
+    aCandidate.fGlyph := TBitmap.Create;
+    aCandidate.fGlyph.Assign(lButton.Glyph);
+    aCandidate.fNumGlyphs := lButton.NumGlyphs;
+  finally
+    lButton.Free;
+  end;
+  Result := True;
+end;
+
+function CreateGlyphStateBitmap(aGlyph: TBitmap; aNumGlyphs, aState: Integer): TBitmap;
+var
+  lWidth, lHeight: Integer;
+begin
+  // Mirrors TButtonGlyph.CreateButtonGlyph (Vcl.Buttons, Delphi 12) for the up, down and exclusive states: the
+  // sub-glyph is copied onto a clBtnFace bitmap that is then added masked by its bottom-left pixel. The disabled
+  // sub-glyph is copied the same way; the white/gray recolouring the VCL applies to it is not reproduced.
+  lWidth := aGlyph.Width div aNumGlyphs;
+  lHeight := aGlyph.Height;
+  Result := TBitmap.Create;
+  try
+    Result.Width := lWidth;
+    Result.Height := lHeight;
+    Result.Canvas.Brush.Color := clBtnFace;
+    Result.Palette := CopyPalette(aGlyph.Palette);
+    Result.Canvas.CopyRect(Rect(0, 0, lWidth, lHeight), aGlyph.Canvas, Rect(aState * lWidth, 0,
+      (aState + 1) * lWidth, lHeight));
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+function GlyphPixelKey(aBitmap: TBitmap): string;
+var
+  lCopy: TBitmap;
+  lRow: PByte;
+  sb: TStringBuilder;
+begin
+  lCopy := TBitmap.Create;
+  sb := TStringBuilder.Create;
+  try
+    lCopy.PixelFormat := pf24bit;
+    lCopy.SetSize(aBitmap.Width, aBitmap.Height);
+    lCopy.Canvas.Draw(0, 0, aBitmap);
+    sb.Append(aBitmap.Width).Append('x').Append(aBitmap.Height).Append(':');
+    for var y := 0 to lCopy.Height - 1 do
+    begin
+      lRow := lCopy.ScanLine[y];
+      for var x := 0 to lCopy.Width * 3 - 1 do
+        sb.Append(IntToHex(lRow[x], 2));
+    end;
+    Result := sb.ToString;
+  finally
+    sb.Free;
+    lCopy.Free;
+  end;
+end;
+
+function GlyphIndexText(aCandidate: TCandidate): string;
+begin
+  Result := '';
+  for var s := 0 to aCandidate.fNumGlyphs - 1 do
+    Result := Result + IfThen(Result <> '', ', ', '') + Format('%s %d', [cGlyphStateProperties[s],
+      aCandidate.fImageIndexes[s]]);
+end;
+
+function LineStartAt(const aText: string; aPos: Integer): Integer;
+begin
+  Result := aPos;
+  while (Result > 1) and not CharInSet(aText[Result - 1], [#10, #13]) do
+    Dec(Result);
+end;
+
+function FindClassBody(aUnit: TPasUnitInfo; const aClassName: string; out aDetail: string): Integer;
+var
+  lTokens: TArray<TPasToken>;
+  lDepth, lIndex, lMatches: Integer;
+begin
+  // returns the first token after "TName = class(...)"
+  Result := -1;
+  aDetail := '';
+  lTokens := aUnit.Tokens;
+  lMatches := 0;
+  for var i := 0 to Length(lTokens) - 4 do
+    if aUnit.IsIdent(i, aClassName) and aUnit.IsSymbol(i + 1, '=') and aUnit.IsIdent(i + 2, 'class') and
+      aUnit.IsSymbol(i + 3, '(') then
+    begin
+      Inc(lMatches);
+      lDepth := 0;
+      lIndex := i + 3;
+      while lIndex < Length(lTokens) do
+      begin
+        if aUnit.IsSymbol(lIndex, '(') then
+          Inc(lDepth)
+        else if aUnit.IsSymbol(lIndex, ')') then
+        begin
+          Dec(lDepth);
+          if lDepth = 0 then
+            Break;
+        end;
+        Inc(lIndex);
+      end;
+      Result := lIndex + 1;
+    end;
+  if lMatches <> 1 then
+  begin
+    aDetail := Format('%s: expected exactly one "%s = class(" declaration, found %d', [aUnit.FileName, aClassName,
+      lMatches]);
+    Exit(-1);
+  end;
+  if (Result >= Length(lTokens)) or aUnit.IsSymbol(Result, ';') then
+  begin
+    aDetail := Format('%s: class %s has no body', [aUnit.FileName, aClassName]);
+    Exit(-1);
+  end;
+  if lTokens[Result].Line = lTokens[Result - 1].Line then
+  begin
+    aDetail := Format('%s(%d): the body of %s starts on its header line', [aUnit.FileName, lTokens[Result].Line,
+      aClassName]);
+    Exit(-1);
+  end;
+end;
+
+{ ------------------------------------------------------------------------------------------------------------------ }
 { TImageListConverter                                                                                               }
 { ------------------------------------------------------------------------------------------------------------------ }
 
@@ -1581,12 +1874,16 @@ type
     procedure CollectFiles(aDfmFiles, aPasFiles: TStringList);
     procedure LoadDocuments(aDfmFiles: TStringList);
     procedure CollectCandidates;
+    procedure CollectGlyphOverrides;
+    procedure CollectGlyphCandidate(aDoc: TDfmDocument; aObj: TDfmObjectInfo; aResult: TImageListFileResult);
     procedure ScanUnits(aPasFiles: TStringList);
     procedure ScanUnitTokens(aUnit: TPasUnitInfo);
     procedure AnalyseCandidates;
     procedure AnalyseCandidate(aCandidate: TCandidate);
     procedure AnalyseDfmReferences(aCandidate: TCandidate);
     procedure AnalyseCodeOccurrence(aCandidate: TCandidate; const aOcc: TCodeOccurrence; aOwningUnit: Boolean);
+    procedure AnalyseGlyphCandidate(aCandidate: TCandidate);
+    procedure AnalyseGlyphOccurrence(aCandidate: TCandidate; const aOcc: TCodeOccurrence);
     function ResolveClassForRef(const aClassName: string; out aResolvedVia: string): TClass;
     function InheritsFromClassName(const aClassName, aAncestor: string): Boolean;
     function InheritanceScopeContains(aIsInline: Boolean; const aScopeClass, aOwnerClass: string;
@@ -1595,6 +1892,18 @@ type
     procedure ConvertDocuments;
     procedure ConvertDocument(aDoc: TDfmDocument; aFileResult: TImageListFileResult; aCandidates: TList<TCandidate>);
     function BuildConvertedBlock(aCandidate: TCandidate; const aCollectionName: string; out aBlockText: string): Boolean;
+    function BuildVirtualListBlock(aSource: TImageList; const aListName, aCollectionName: string;
+      const aItemNames: TArray<string>; const aIndent: string; aFinding: TImageListFinding;
+      out aBlockText: string): Boolean;
+    procedure ConvertGlyphDocument(aDoc: TDfmDocument; aFileResult: TImageListFileResult;
+      aCandidates: TList<TCandidate>);
+    function FinishDocument(aDoc: TDfmDocument; aFileResult: TImageListFileResult; aCandidates: TList<TCandidate>;
+      const aPasContent: TTextFileContent; const aNewDfm, aNewPas: string; out aError: string): Boolean;
+    function UniqueComponentName(aUnit: TPasUnitInfo; const aBase: string; aUsedNames: TStringList): string;
+    function AddUsesEdit(aUnit: TPasUnitInfo; const aText, aLineBreak: string; aEdits: TList<TTextEdit>;
+      out aError: string): Boolean;
+    function EditGlyphPasText(aUnit: TPasUnitInfo; const aText, aClassName: string; aListNames,
+      aCollectionNames: TStringList; const aLineBreak: string; out aNewText, aError: string): Boolean;
     function UniqueCollectionName(aDoc: TDfmDocument; aUnit: TPasUnitInfo; const aListName: string;
       aUsedNames: TStringList): string;
     function EditPasText(aUnit: TPasUnitInfo; const aText: string; aCandidates: TList<TCandidate>;
@@ -1791,6 +2100,9 @@ begin
           lNames.Add(Format('%s|%s(%d)', [lScope, lDoc.FileName, lObj.HeaderLine + 1]));
         end;
 
+  if fOwner.fOptions.ConvertGlyphs then
+    CollectGlyphOverrides;
+
   for var lDoc in State.fIncludedDocs do
   begin
     lResult := nil;
@@ -1803,6 +2115,10 @@ begin
     for var lObj in lDoc.Objects do
     begin
       if lObj = lDoc.Root then
+        Continue;
+      if fOwner.fOptions.ConvertGlyphs then
+        CollectGlyphCandidate(lDoc, lObj, lResult);
+      if not fOwner.fOptions.ConvertImageLists then
         Continue;
       if SameText(lObj.ObjClassName, cConvertedClassName) then
       begin
@@ -1844,6 +2160,98 @@ begin
     if (lResult.Status = ifsNoCandidates) and (lResult.Findings.Count > 0) then
       lResult.Status := ifsNothingToConvert;
   end;
+end;
+
+procedure TConverterAccess.CollectGlyphOverrides;
+var
+  lScopeObj: TDfmObjectInfo;
+  lScope, lKey, lProp: string;
+  lNames: TStringList;
+begin
+  // inherited buttons (visual form inheritance, frame instances) that set glyph or image properties themselves;
+  // encoded like the inherited image lists: "inline|class|where" or "root|class|where"
+  for var lDoc in State.fDocs do
+    if (lDoc.Root <> nil) and (lDoc.ParseError = '') then
+      for var lObj in lDoc.Objects do
+        if (lObj.Kind <> dokObject) and IsGlyphButtonClass(lObj.ObjClassName) then
+        begin
+          lProp := '';
+          for var lName in cGlyphDfmProps do
+            if FindOwnPropertyLine(lDoc, lObj, lName) >= 0 then
+            begin
+              lProp := lName;
+              Break;
+            end;
+          if lProp = '' then
+            Continue;
+          lScopeObj := lObj.Parent;
+          while (lScopeObj <> nil) and (lScopeObj.Kind <> dokInline) and (lScopeObj <> lDoc.Root) do
+            lScopeObj := lScopeObj.Parent;
+          if (lScopeObj <> nil) and (lScopeObj.Kind = dokInline) then
+            lScope := 'inline|' + lScopeObj.ObjClassName
+          else
+            lScope := 'root|' + lDoc.Root.ObjClassName;
+          lKey := LowerCase(lObj.Name);
+          if not State.fInheritedGlyphObjects.TryGetValue(lKey, lNames) then
+          begin
+            lNames := TStringList.Create;
+            State.fInheritedGlyphObjects.Add(lKey, lNames);
+          end;
+          lNames.Add(Format('%s|%s(%d) sets %s', [lScope, lDoc.FileName, lObj.HeaderLine + 1, lProp]));
+        end;
+end;
+
+procedure TConverterAccess.CollectGlyphCandidate(aDoc: TDfmDocument; aObj: TDfmObjectInfo;
+  aResult: TImageListFileResult);
+var
+  lGlyphLine: Integer;
+  lFinding: TImageListFinding;
+  lCandidate: TCandidate;
+  lList: TList<TCandidate>;
+  lKey: string;
+begin
+  lGlyphLine := FindOwnPropertyLine(aDoc, aObj, 'Glyph.Data');
+  if lGlyphLine < 0 then
+    Exit;
+  lFinding := TImageListFinding.Create;
+  aResult.Findings.Add(lFinding);
+  lFinding.IsGlyph := True;
+  lFinding.ListName := aObj.Name;
+  lFinding.ListClass := aObj.ObjClassName;
+  lFinding.OwnerName := aDoc.Root.Name;
+  lFinding.OwnerClass := aDoc.Root.ObjClassName;
+  lFinding.Line := aObj.HeaderLine + 1;
+  if not IsGlyphButtonClass(aObj.ObjClassName) then
+  begin
+    lFinding.Status := icsNotConverted;
+    lFinding.Details.Add(Format('class %s has a Glyph; only TBitBtn and TSpeedButton glyphs are converted',
+      [aObj.ObjClassName]));
+    Exit;
+  end;
+  lFinding.Status := icsConvertible;
+  lCandidate := TCandidate.Create;
+  State.fCandidates.Add(lCandidate);
+  lCandidate.fIsGlyph := True;
+  lCandidate.fDoc := aDoc;
+  lCandidate.fObj := aObj;
+  lCandidate.fFinding := lFinding;
+  lCandidate.fFileResult := aResult;
+  lCandidate.fOwnerNames.Add(aDoc.Root.Name);
+  lCandidate.fGlyphLine := lGlyphLine;
+  for var i := lGlyphLine to aObj.EndLine - 1 do
+    if EndsStr('}', TrimRight(aDoc.Lines[i])) then
+    begin
+      lCandidate.fGlyphEndLine := i;
+      Break;
+    end;
+  lCandidate.fNumGlyphsLine := FindOwnPropertyLine(aDoc, aObj, 'NumGlyphs');
+  lKey := LowerCase(aObj.Name);
+  if not State.fCandidatesByName.TryGetValue(lKey, lList) then
+  begin
+    lList := TList<TCandidate>.Create;
+    State.fCandidatesByName.Add(lKey, lList);
+  end;
+  lList.Add(lCandidate);
 end;
 
 procedure TConverterAccess.ScanUnits(aPasFiles: TStringList);
@@ -1894,6 +2302,7 @@ var
   lKey, lRoutine: string;
   lNames: TList<string>;
   lScan: Integer;
+  lAccess: TGlyphAccess;
 
   function IsImageListTypeAt(aIndex: Integer; out aEndIndex: Integer): Boolean;
   begin
@@ -1976,7 +2385,19 @@ begin
           aUnit.fImageListVars.AddOrSetValue(LowerCase(lName), lTokens[i].Line);
       end;
 
-      // occurrences of candidate list names
+      // glyph members on any receiver: glyph changes that cannot be tied to a button name block its form
+      if (SameText(lTokens[i].Text, 'Glyph') or SameText(lTokens[i].Text, 'NumGlyphs')) and
+        not aUnit.IsSymbol(i + 1, ':') and not aUnit.IsIdent(i - 1, 'property') then
+      begin
+        lAccess := Default(TGlyphAccess);
+        lAccess.Member := lTokens[i].Text;
+        lAccess.Line := lTokens[i].Line;
+        if aUnit.IsSymbol(i - 1, '.') and (i >= 2) and (lTokens[i - 2].Kind = ptkIdent) then
+          lAccess.Receiver := LowerCase(lTokens[i - 2].Text);
+        aUnit.fGlyphAccesses.Add(lAccess);
+      end;
+
+      // occurrences of candidate list and button names
       lKey := LowerCase(lTokens[i].Text);
       if State.fCandidatesByName.ContainsKey(lKey) then
       begin
@@ -2081,7 +2502,10 @@ end;
 procedure TConverterAccess.AnalyseCandidates;
 begin
   for var lCandidate in State.fCandidates do
-    AnalyseCandidate(lCandidate);
+    if lCandidate.fIsGlyph then
+      AnalyseGlyphCandidate(lCandidate)
+    else
+      AnalyseCandidate(lCandidate);
 end;
 
 function TConverterAccess.FindFieldDeclaration(aCandidate: TCandidate; aUnit: TPasUnitInfo;
@@ -2418,6 +2842,191 @@ begin
   end;
 end;
 
+procedure TConverterAccess.AnalyseGlyphCandidate(aCandidate: TCandidate);
+var
+  lFinding: TImageListFinding;
+  lKey, lDetail, lError: string;
+  lUnit: TPasUnitInfo;
+  lInherited: TStringList;
+  lParts: TArray<string>;
+  lResolved, lIsOwningUnit: Boolean;
+  lOccurrences: TList<TCodeOccurrence>;
+begin
+  lFinding := aCandidate.fFinding;
+  lKey := LowerCase(aCandidate.fObj.Name);
+
+  if aCandidate.fObj.Kind <> dokObject then
+    lFinding.AddSkip(isrVisualInheritance, Format('%s(%d): inherited %s overrides the glyph of an ancestor; ' +
+      'convert the ancestor', [aCandidate.fDoc.FileName, aCandidate.fObj.HeaderLine + 1, aCandidate.fObj.Name]))
+  else if State.fInheritedGlyphObjects.TryGetValue(lKey, lInherited) then
+    for var lEntry in lInherited do
+    begin
+      lParts := lEntry.Split(['|'], 3);
+      if InheritanceScopeContains(lParts[0] = 'inline', lParts[1], aCandidate.fDoc.Root.ObjClassName,
+        lResolved) then
+        lFinding.AddSkip(isrVisualInheritance, Format('%s: inherited %s (descendant of %s)%s', [lParts[2],
+          aCandidate.fObj.Name, aCandidate.fDoc.Root.ObjClassName, IfThen(lResolved, '',
+          ' -- class ancestry not resolved in the scanned units')]));
+    end;
+
+  for var lProp in aCandidate.fObj.Props do
+  begin
+    if lProp.InCollectionItem then
+      Continue;
+    if SameText(lProp.Path, 'Action') then
+      lFinding.AddSkip(isrActionLinked, Format('%s(%d): %s.Action = %s', [aCandidate.fDoc.FileName,
+        lProp.Line + 1, aCandidate.fObj.Name, lProp.Value]))
+    else if SameText(lProp.Path, 'Images') then
+      lFinding.AddSkip(isrHasImages, Format('%s(%d): %s.Images = %s', [aCandidate.fDoc.FileName, lProp.Line + 1,
+        aCandidate.fObj.Name, lProp.Value]));
+  end;
+
+  if aCandidate.fGlyphEndLine < 0 then
+    lFinding.AddSkip(isrGlyphGeometry, Format('%s(%d): Glyph.Data of %s is not terminated', [
+      aCandidate.fDoc.FileName, aCandidate.fGlyphLine + 1, aCandidate.fObj.Name]))
+  else if not LoadCandidateGlyph(aCandidate, lError) then
+    lFinding.AddSkip(isrGlyphGeometry, Format('%s(%d): the glyph of %s could not be read: %s', [
+      aCandidate.fDoc.FileName, aCandidate.fGlyphLine + 1, aCandidate.fObj.Name, lError]))
+  else if (aCandidate.fGlyph.Width = 0) or (aCandidate.fGlyph.Height = 0) or
+    (aCandidate.fGlyph.Width mod aCandidate.fNumGlyphs <> 0) then
+    lFinding.AddSkip(isrGlyphGeometry, Format('%s(%d): glyph %dx%d with NumGlyphs %d', [aCandidate.fDoc.FileName,
+      aCandidate.fGlyphLine + 1, aCandidate.fGlyph.Width, aCandidate.fGlyph.Height, aCandidate.fNumGlyphs]))
+  else begin
+    lFinding.ImageCount := aCandidate.fNumGlyphs;
+    lFinding.ImageWidth := aCandidate.fGlyph.Width div aCandidate.fNumGlyphs;
+    lFinding.ImageHeight := aCandidate.fGlyph.Height;
+    lFinding.ColorDepth := GetEnumName(TypeInfo(TPixelFormat), Ord(aCandidate.fGlyph.PixelFormat));
+  end;
+
+  lUnit := nil;
+  if aCandidate.fFileResult.PasFile = '' then
+    lFinding.AddSkip(isrNoUnit, Format('%s: no .pas file next to the DFM', [aCandidate.fDoc.FileName]))
+  else if not State.fUnitsByFile.TryGetValue(LowerCase(aCandidate.fFileResult.PasFile), lUnit) then
+    lFinding.AddSkip(isrNoUnit, Format('%s: unit could not be scanned', [aCandidate.fFileResult.PasFile]))
+  else if lUnit.Tokens = nil then
+    lFinding.AddSkip(isrFieldDeclaration, Format('%s: %s is not mentioned in the unit', [lUnit.FileName,
+      aCandidate.fObj.Name]))
+  else begin
+    if FindClassBody(lUnit, aCandidate.fDoc.Root.ObjClassName, lDetail) < 0 then
+      lFinding.AddSkip(isrFieldDeclaration, lDetail);
+    // global variables of the owner class count as qualifiers in other units
+    for var i := 0 to High(lUnit.Tokens) - 2 do
+      if lUnit.IsSymbol(i + 1, ':') and lUnit.IsIdent(i + 2, aCandidate.fDoc.Root.ObjClassName) and
+        lUnit.IsSymbol(i + 3, ';') and (lUnit.Tokens[i].Kind = ptkIdent) then
+        aCandidate.fOwnerNames.Add(lUnit.Tokens[i].Text);
+  end;
+
+  if State.fOccurrences.TryGetValue(lKey, lOccurrences) then
+    for var lOcc in lOccurrences do
+    begin
+      lIsOwningUnit := (lUnit <> nil) and (lOcc.UnitInfo = lUnit);
+      if lIsOwningUnit then
+      begin
+        if (lOcc.Qualifier <> '') and (lOcc.Qualifier <> 'self') and
+          (aCandidate.fOwnerNames.IndexOf(lOcc.Qualifier) < 0) then
+          Continue;
+      end else if (lOcc.Qualifier = '') or (aCandidate.fOwnerNames.IndexOf(lOcc.Qualifier) < 0) then
+        Continue;
+      AnalyseGlyphOccurrence(aCandidate, lOcc);
+    end;
+
+  // Glyph/NumGlyphs used on something that is not a component of this form (Sender, casts, loops over
+  // Components): any button of the form may be affected
+  if lUnit <> nil then
+    for var lAccess in lUnit.GlyphAccesses do
+      if (lAccess.Receiver = '') or (aCandidate.fDoc.FindObject(lAccess.Receiver) = nil) then
+        lFinding.AddSkip(isrGlyphInCode, Format('%s(%d): %s used on %s, which is not a component of %s', [
+          lUnit.FileName, lAccess.Line, lAccess.Member, IfThen(lAccess.Receiver = '', 'an expression',
+          lAccess.Receiver), aCandidate.fDoc.Root.Name]));
+end;
+
+procedure TConverterAccess.AnalyseGlyphOccurrence(aCandidate: TCandidate; const aOcc: TCodeOccurrence);
+var
+  lUnit: TPasUnitInfo;
+  lIndex, lBack, lDepth, lScan: Integer;
+  lWhere, lMember, lRoutine, lTarget: string;
+  lFinding: TImageListFinding;
+begin
+  lUnit := aOcc.UnitInfo;
+  lIndex := aOcc.TokenIndex;
+  lFinding := aCandidate.fFinding;
+  lWhere := Format('%s(%d)', [lUnit.FileName, lUnit.Tokens[lIndex].Line]);
+
+  // declarations (fields, variables, parameters) are not uses
+  if lUnit.IsSymbol(lIndex + 1, ':') then
+    Exit;
+
+  lBack := lIndex - 1;
+  while (lBack >= 0) and (lIndex - lBack < 32) do
+  begin
+    if lUnit.IsSymbol(lBack, ';') or lUnit.IsIdent(lBack, 'begin') or lUnit.IsIdent(lBack, 'do') or
+      lUnit.IsIdent(lBack, 'then') or lUnit.IsIdent(lBack, 'else') then
+      Break;
+    if lUnit.IsIdent(lBack, 'with') then
+    begin
+      lFinding.AddSkip(isrWithStatement, Format('%s: with ... %s', [lWhere, aCandidate.fObj.Name]));
+      Exit;
+    end;
+    Dec(lBack);
+  end;
+
+  if lUnit.IsSymbol(lIndex + 1, '.') and (lIndex + 2 < Length(lUnit.Tokens)) then
+  begin
+    lMember := lUnit.TokenText(lIndex + 2);
+    if ArrayContainsText(cGlyphMembers, lMember) then
+      lFinding.AddSkip(isrGlyphInCode, Format('%s: %s.%s', [lWhere, aCandidate.fObj.Name, lMember]));
+    Exit;
+  end;
+
+  if lUnit.IsSymbol(lIndex + 1, ':=') then
+  begin
+    lFinding.AddSkip(isrPassedInCode, Format('%s: %s is reassigned', [lWhere, aCandidate.fObj.Name]));
+    Exit;
+  end;
+
+  if lUnit.IsSymbol(lIndex - 1, ':=') then
+  begin
+    lTarget := '';
+    if (lIndex >= 2) and (lUnit.Tokens[lIndex - 2].Kind = ptkIdent) then
+      lTarget := lUnit.TokenText(lIndex - 2);
+    if SameText(lTarget, 'ActiveControl') or SameText(lTarget, 'FocusControl') then
+      lFinding.AddNote(Format('%s: %s := %s', [lWhere, lTarget, aCandidate.fObj.Name]))
+    else
+      lFinding.AddSkip(isrPassedInCode, Format('%s: %s := %s', [lWhere, IfThen(lTarget = '', '...', lTarget),
+        aCandidate.fObj.Name]));
+    Exit;
+  end;
+
+  if lUnit.IsSymbol(lIndex - 1, '(') or lUnit.IsSymbol(lIndex - 1, ',') or lUnit.IsSymbol(lIndex - 1, '[') then
+  begin
+    lRoutine := '';
+    lDepth := 0;
+    lScan := lIndex - 1;
+    while lScan >= 0 do
+    begin
+      if lUnit.IsSymbol(lScan, ')') or lUnit.IsSymbol(lScan, ']') then
+        Inc(lDepth)
+      else if lUnit.IsSymbol(lScan, '(') or lUnit.IsSymbol(lScan, '[') then
+      begin
+        if lDepth = 0 then
+          Break;
+        Dec(lDepth);
+      end else if lUnit.IsSymbol(lScan, ';') then
+      begin
+        lScan := -1;
+        Break;
+      end;
+      Dec(lScan);
+    end;
+    if (lScan > 0) and lUnit.IsSymbol(lScan, '(') and (lUnit.Tokens[lScan - 1].Kind = ptkIdent) then
+      lRoutine := lUnit.TokenText(lScan - 1);
+    if SameText(lRoutine, 'Assigned') or SameText(lRoutine, 'FreeAndNil') then
+      Exit;
+    lFinding.AddSkip(isrPassedInCode, Format('%s: %s passed to %s', [lWhere, aCandidate.fObj.Name,
+      IfThen(lRoutine = '', 'an expression', lRoutine)]));
+  end;
+end;
+
 function TConverterAccess.UniqueCollectionName(aDoc: TDfmDocument; aUnit: TPasUnitInfo; const aListName: string;
   aUsedNames: TStringList): string;
 var
@@ -2445,6 +3054,37 @@ begin
   aUsedNames.Add(Result);
 end;
 
+function TConverterAccess.UniqueComponentName(aUnit: TPasUnitInfo; const aBase: string;
+  aUsedNames: TStringList): string;
+var
+  lCounter: Integer;
+
+  function IsTaken(const aName: string): Boolean;
+  begin
+    if aUsedNames.IndexOf(aName) >= 0 then
+      Exit(True);
+    // a new component must not clash with one of an ancestor or descendant form, so every scanned DFM counts
+    for var lDoc in State.fDocs do
+      if lDoc.FindObject(aName) <> nil then
+        Exit(True);
+    if aUnit <> nil then
+      for var lToken in aUnit.Tokens do
+        if (lToken.Kind = ptkIdent) and SameText(lToken.Text, aName) then
+          Exit(True);
+    Result := False;
+  end;
+
+begin
+  Result := aBase;
+  lCounter := 1;
+  while IsTaken(Result) do
+  begin
+    Inc(lCounter);
+    Result := aBase + IntToStr(lCounter);
+  end;
+  aUsedNames.Add(Result);
+end;
+
 procedure TConverterAccess.EnsureInverse;
 begin
   if State.fInverseReady then
@@ -2465,34 +3105,8 @@ var
   lFinding: TImageListFinding;
   lOriginal: TImageList;
   lInput: TBytesStream;
-  lBinary, lWritten, lText: TMemoryStream;
+  lBinary: TMemoryStream;
   lReader: TReader;
-  lError: string;
-  lStore, lMask: TPixelBuffer;
-  lStoreWidth, lStoreHeight, lMaskWidth, lMaskHeight: Integer;
-  lInfo: TImageInfo;
-  lHasMaskBitmap, lAlphaImage, lAnyVisible: Boolean;
-  lPng: TPngImage;
-  lRow: PRGBTriple;
-  lPixel, lMaskPixel: TRGBQuad;
-  a, p: Byte;
-  lRoot, lVerifyRoot: TConverterRoot;
-  lCollection: TImageCollection;
-  lVirtual: TVirtualImageList;
-  lPngBytes: TBytes;
-  lItemName, lGenerated, lWrapper: string;
-  lDigits: Integer;
-  lDoc: TDfmDocument;
-  lOrigBlack, lOrigWhite, lNewBlack, lNewWhite: TPixelBuffer;
-  lMaxDiff, lDiff, lDiffImage, lDiffPixel: Integer;
-  lDiffText: string;
-  lDesign: Integer;
-  lVerifyCollection: TImageCollection;
-  lVerifyList: TVirtualImageList;
-  sb: TStringBuilder;
-  lChild: TDfmObjectInfo;
-  lStream: TBytesStream;
-  lLineText: string;
 begin
   Result := False;
   aBlockText := '';
@@ -2538,312 +3152,373 @@ begin
     if lOriginal.BlendColor <> clNone then
       lFinding.AddNote('BlendColor is not carried over');
 
-    EnsureInverse;
-
-    // 2. export every image as straight-alpha PNG, then build the new components
-    lRoot := TConverterRoot.Create(nil);
-    try
-      lRoot.Name := 'ImageListConverterRoot';
-      lCollection := TImageCollection.Create(lRoot);
-      lCollection.Name := aCollectionName;
-      lVirtual := TVirtualImageList.Create(lRoot);
-      lVirtual.Name := aCandidate.fObj.Name;
-      lVirtual.SetSize(lOriginal.Width, lOriginal.Height);
-      lVirtual.Tag := lOriginal.Tag;
-      lVirtual.DesignInfo := lOriginal.DesignInfo;
-      lDesign := LongRec(lOriginal.DesignInfo).Lo + cCollectionLeftOffset;
-      if lDesign > High(SmallInt) then
-        lDesign := LongRec(lOriginal.DesignInfo).Lo;
-      lCollection.DesignInfo := MakeLong(Word(lDesign), LongRec(lOriginal.DesignInfo).Hi);
-
-      lStore := nil;
-      lMask := nil;
-      lHasMaskBitmap := False;
-      if lOriginal.Count > 0 then
-      begin
-        if not ImageList_GetImageInfo(lOriginal.Handle, 0, lInfo) then
-        begin
-          lFinding.MarkError('ImageList_GetImageInfo failed');
-          Exit;
-        end;
-        ReadBitmapPixels(lInfo.hbmImage, lStore, lStoreWidth, lStoreHeight);
-        lHasMaskBitmap := lInfo.hbmMask <> 0;
-        if lHasMaskBitmap then
-          ReadBitmapPixels(lInfo.hbmMask, lMask, lMaskWidth, lMaskHeight);
-      end;
-      lDigits := Max(3, Length(IntToStr(lOriginal.Count - 1)));
-      for var lIndex := 0 to lOriginal.Count - 1 do
-      begin
-        if not ImageList_GetImageInfo(lOriginal.Handle, lIndex, lInfo) then
-        begin
-          lFinding.MarkError(Format('ImageList_GetImageInfo failed for image %d', [lIndex]));
-          Exit;
-        end;
-        lAlphaImage := False;
-        if lOriginal.ColorDepth = cd32Bit then
-          for var y := 0 to lOriginal.Height - 1 do
-          begin
-            for var x := 0 to lOriginal.Width - 1 do
-              if lStore[(lInfo.rcImage.Top + y) * lStoreWidth + lInfo.rcImage.Left + x].rgbReserved <> 0 then
-              begin
-                lAlphaImage := True;
-                Break;
-              end;
-            if lAlphaImage then
-              Break;
-          end;
-        lPng := TPngImage.CreateBlank(COLOR_RGBALPHA, 8, lOriginal.Width, lOriginal.Height);
-        try
-          lAnyVisible := False;
-          for var y := 0 to lOriginal.Height - 1 do
-          begin
-            lRow := lPng.Scanline[y];
-            for var x := 0 to lOriginal.Width - 1 do
-            begin
-              lPixel := lStore[(lInfo.rcImage.Top + y) * lStoreWidth + lInfo.rcImage.Left + x];
-              if lAlphaImage then
-                a := lPixel.rgbReserved
-              else if lHasMaskBitmap then
-              begin
-                lMaskPixel := lMask[(lInfo.rcImage.Top + y) * lMaskWidth + lInfo.rcImage.Left + x];
-                if (lMaskPixel.rgbRed or lMaskPixel.rgbGreen or lMaskPixel.rgbBlue) <> 0 then
-                  a := 0
-                else
-                  a := 255;
-              end else
-                a := 255;
-              if a = 0 then
-              begin
-                lRow^.rgbtBlue := 0;
-                lRow^.rgbtGreen := 0;
-                lRow^.rgbtRed := 0;
-              end else begin
-                lAnyVisible := True;
-                p := lPixel.rgbBlue;
-                lRow^.rgbtBlue := State.fInverse^[a, p];
-                p := lPixel.rgbGreen;
-                lRow^.rgbtGreen := State.fInverse^[a, p];
-                p := lPixel.rgbRed;
-                lRow^.rgbtRed := State.fInverse^[a, p];
-              end;
-              lPng.AlphaScanline[y]^[x] := a;
-              Inc(lRow);
-            end;
-          end;
-          if (not lAnyVisible) and (lOriginal.Width > 0) and (lOriginal.Height > 0) then
-          begin
-            // comctl32 treats a 32-bit image whose alpha is zero everywhere as opaque; one nearly invisible
-            // pixel keeps the image transparent (rendering difference at most 1 level on that pixel).
-            lPng.AlphaScanline[0]^[0] := 1;
-            lFinding.AddNote(Format('image %d is fully transparent; pixel (0,0) gets alpha 1 so comctl32 keeps ' +
-              'it transparent', [lIndex]));
-          end;
-          lPngBytes := SavePngToBytes(lPng);
-        finally
-          lPng.Free;
-        end;
-        lItemName := Format('%s\%s', [aCandidate.fObj.Name, Format('%.*d', [lDigits, lIndex])]);
-        lStream := TBytesStream.Create(lPngBytes);
-        try
-          lCollection.Add(lItemName, lStream);
-        finally
-          lStream.Free;
-        end;
-      end;
-      lVirtual.ImageCollection := lCollection;
-      for var lIndex := 0 to lCollection.Count - 1 do
-        lVirtual.Add(lCollection.Images[lIndex].Name, lIndex);
-      if lVirtual.Images.Count <> lOriginal.Count then
-      begin
-        lFinding.MarkError(Format('the new list has %d items instead of %d', [lVirtual.Images.Count,
-          lOriginal.Count]));
-        Exit;
-      end;
-
-      // 3. stream the real components to DFM text
-      lWritten := TMemoryStream.Create;
-      lText := TMemoryStream.Create;
-      try
-        lWritten.WriteComponent(lRoot);
-        lWritten.Position := 0;
-        ObjectBinaryToText(lWritten, lText);
-        SetLength(lPngBytes, lText.Size);
-        if lText.Size > 0 then
-          Move(lText.Memory^, lPngBytes[0], lText.Size);
-        lGenerated := TEncoding.UTF8.GetString(lPngBytes);
-        if (lGenerated <> '') and (lGenerated[1] = #$FEFF) then
-          Delete(lGenerated, 1, 1);
-      finally
-        lText.Free;
-        lWritten.Free;
-      end;
-    finally
-      lRoot.Free;
-    end;
-
-    // 4. cut the two child blocks out of the generated root and re-indent them
-    lDoc := TDfmDocument.Create('(generated)');
-    sb := TStringBuilder.Create;
-    try
-      if not lDoc.ParseText(lGenerated) then
-      begin
-        lFinding.MarkError('generated DFM text could not be parsed: ' + lDoc.ParseError);
-        Exit;
-      end;
-      for var lName in TArray<string>.Create(aCollectionName, aCandidate.fObj.Name) do
-      begin
-        lChild := lDoc.FindObject(lName);
-        if (lChild = nil) or (lChild.Parent <> lDoc.Root) then
-        begin
-          lFinding.MarkError('generated DFM text misses ' + lName);
-          Exit;
-        end;
-        for var i := lChild.HeaderLine to lChild.EndLine do
-        begin
-          lLineText := lDoc.Lines[i];
-          if StartsStr(lChild.Indent, lLineText) then
-            lLineText := Copy(lLineText, Length(lChild.Indent) + 1, MaxInt);
-          sb.Append(aCandidate.fObj.Indent).Append(lLineText).Append(#13#10);
-        end;
-      end;
-      aBlockText := sb.ToString;
-    finally
-      sb.Free;
-      lDoc.Free;
-    end;
-
-    // 5. verification: parse the new block, reload it, compare count, order and rendering
-    lWrapper := 'object ImageListConverterVerify: TConverterRoot'#13#10 + aBlockText + 'end'#13#10;
-    if not ParseDfmTextToBinary(lWrapper, lError) then
-    begin
-      lFinding.MarkError('new DFM block does not parse: ' + lError);
-      Exit;
-    end;
-    lVerifyRoot := TConverterRoot.Create(nil);
-    try
-      lInput := TBytesStream.Create(TEncoding.UTF8.GetPreamble + TEncoding.UTF8.GetBytes(lWrapper));
-      lBinary := TMemoryStream.Create;
-      try
-        try
-          ObjectTextToBinary(lInput, lBinary);
-          lBinary.Position := 0;
-          lReader := TReader.Create(lBinary, 4096);
-          try
-            lReader.ReadRootComponent(lVerifyRoot);
-          finally
-            lReader.Free;
-          end;
-        except
-          on e: Exception do
-          begin
-            lFinding.MarkError('reloading the new DFM block failed: ' + e.Message);
-            Exit;
-          end;
-        end;
-      finally
-        lBinary.Free;
-        lInput.Free;
-      end;
-      lVerifyCollection := lVerifyRoot.FindComponent(aCollectionName) as TImageCollection;
-      lVerifyList := lVerifyRoot.FindComponent(aCandidate.fObj.Name) as TVirtualImageList;
-      if (lVerifyCollection = nil) or (lVerifyList = nil) then
-      begin
-        lFinding.MarkError('reloaded block misses the collection or the list');
-        Exit;
-      end;
-      if (lVerifyCollection.Count <> lOriginal.Count) or (lVerifyList.Images.Count <> lOriginal.Count) then
-      begin
-        lFinding.MarkError(Format('image count mismatch after reload: collection %d, list %d, original %d',
-          [lVerifyCollection.Count, lVerifyList.Images.Count, lOriginal.Count]));
-        Exit;
-      end;
-      if (lVerifyList.Width <> lOriginal.Width) or (lVerifyList.Height <> lOriginal.Height) then
-      begin
-        lFinding.MarkError('image size mismatch after reload');
-        Exit;
-      end;
-      for var lIndex := 0 to lOriginal.Count - 1 do
-        if (lVerifyList.Images[lIndex].CollectionIndex <> lIndex) or not SameText(
-          lVerifyList.Images[lIndex].CollectionName, lVerifyCollection.Images[lIndex].Name) then
-        begin
-          lFinding.MarkError(Format('item order mismatch at index %d', [lIndex]));
-          Exit;
-        end;
-      if State.fUseThemedEmulation then
-      begin
-        lVerifyCollection.OnGetBitmap := fProvider.GetBitmap;
-        lFinding.VerificationPath := 'TVirtualImageList with emulated visual-styles bitmap path (visual styles ' +
-          'are inactive in this session)';
-      end else
-        lFinding.VerificationPath := 'TVirtualImageList with the VCL visual-styles bitmap path';
-      lVerifyList.UpdateImageList;
-      if lVerifyList.Count <> lOriginal.Count then
-      begin
-        lFinding.MarkError(Format('rendered list has %d images instead of %d', [lVerifyList.Count,
-          lOriginal.Count]));
-        Exit;
-      end;
-      lMaxDiff := 0;
-      lDiffText := '';
-      for var lIndex := 0 to lOriginal.Count - 1 do
-      begin
-        RenderImageListImage(lOriginal.Handle, lIndex, lOriginal.Width, lOriginal.Height, 0, lOrigBlack);
-        RenderImageListImage(lOriginal.Handle, lIndex, lOriginal.Width, lOriginal.Height, 255, lOrigWhite);
-        RenderImageListImage(lVerifyList.Handle, lIndex, lOriginal.Width, lOriginal.Height, 0, lNewBlack);
-        RenderImageListImage(lVerifyList.Handle, lIndex, lOriginal.Width, lOriginal.Height, 255, lNewWhite);
-        for var k := 0 to High(lOrigBlack) do
-        begin
-          lDiff := Max(Max(Abs(lOrigBlack[k].rgbRed - lNewBlack[k].rgbRed),
-            Abs(lOrigBlack[k].rgbGreen - lNewBlack[k].rgbGreen)), Abs(lOrigBlack[k].rgbBlue - lNewBlack[k].rgbBlue));
-          lDiff := Max(lDiff, Max(Max(Abs(lOrigWhite[k].rgbRed - lNewWhite[k].rgbRed),
-            Abs(lOrigWhite[k].rgbGreen - lNewWhite[k].rgbGreen)), Abs(lOrigWhite[k].rgbBlue - lNewWhite[k].rgbBlue)));
-          if lDiff > lMaxDiff then
-          begin
-            lMaxDiff := lDiff;
-            lDiffImage := lIndex;
-            lDiffPixel := k;
-            lDiffText := Format('largest difference %d at image %d pixel (%d,%d): original on black/white ' +
-              '%d,%d,%d / %d,%d,%d, converted %d,%d,%d / %d,%d,%d', [lMaxDiff, lDiffImage,
-              lDiffPixel mod lOriginal.Width, lDiffPixel div lOriginal.Width, lOrigBlack[k].rgbRed,
-              lOrigBlack[k].rgbGreen, lOrigBlack[k].rgbBlue, lOrigWhite[k].rgbRed, lOrigWhite[k].rgbGreen,
-              lOrigWhite[k].rgbBlue, lNewBlack[k].rgbRed, lNewBlack[k].rgbGreen, lNewBlack[k].rgbBlue,
-              lNewWhite[k].rgbRed, lNewWhite[k].rgbGreen, lNewWhite[k].rgbBlue]);
-          end;
-        end;
-        if lMaxDiff > cMaxRoundingDiff then
-        begin
-          lFinding.MaxPixelDiff := lMaxDiff;
-          lFinding.Details.Add(lDiffText);
-          lFinding.MarkError(Format('image %d renders differently (max channel difference %d, allowed %d)',
-            [lIndex, lMaxDiff, cMaxRoundingDiff]));
-          Exit;
-        end;
-      end;
-      lFinding.MaxPixelDiff := lMaxDiff;
-      if lDiffText <> '' then
-        lFinding.AddNote(lDiffText);
-    finally
-      lVerifyRoot.Free;
-    end;
-    lFinding.CollectionName := aCollectionName;
-    Result := True;
+    Result := BuildVirtualListBlock(lOriginal, aCandidate.fObj.Name, aCollectionName, nil, aCandidate.fObj.Indent,
+      lFinding, aBlockText);
   finally
     lOriginal.Free;
   end;
 end;
 
-function TConverterAccess.EditPasText(aUnit: TPasUnitInfo; const aText: string; aCandidates: TList<TCandidate>;
-  aCollectionNames: TStringList; const aLineBreak: string; out aNewText, aError: string): Boolean;
+function TConverterAccess.BuildVirtualListBlock(aSource: TImageList; const aListName, aCollectionName: string;
+  const aItemNames: TArray<string>; const aIndent: string; aFinding: TImageListFinding;
+  out aBlockText: string): Boolean;
 var
-  lEdits: TList<TTextEdit>;
-  lEdit: TTextEdit;
+  lInput: TBytesStream;
+  lBinary, lWritten, lText: TMemoryStream;
+  lReader: TReader;
+  lError: string;
+  lStore, lMask: TPixelBuffer;
+  lStoreWidth, lStoreHeight, lMaskWidth, lMaskHeight: Integer;
+  lInfo: TImageInfo;
+  lHasMaskBitmap, lAlphaImage, lAnyVisible: Boolean;
+  lPng: TPngImage;
+  lRow: PRGBTriple;
+  lPixel, lMaskPixel: TRGBQuad;
+  a, p: Byte;
+  lRoot, lVerifyRoot: TConverterRoot;
+  lCollection: TImageCollection;
+  lVirtual: TVirtualImageList;
+  lPngBytes: TBytes;
+  lItemName, lGenerated, lWrapper: string;
+  lDigits: Integer;
+  lDoc: TDfmDocument;
+  lOrigBlack, lOrigWhite, lNewBlack, lNewWhite: TPixelBuffer;
+  lMaxDiff, lDiff, lDiffImage, lDiffPixel: Integer;
+  lDiffText: string;
+  lDesign: Integer;
+  lVerifyCollection: TImageCollection;
+  lVerifyList: TVirtualImageList;
+  sb: TStringBuilder;
+  lChild: TDfmObjectInfo;
+  lStream: TBytesStream;
+  lLineText: string;
+begin
+  Result := False;
+  aBlockText := '';
+  if (aItemNames <> nil) and (Length(aItemNames) <> aSource.Count) then
+  begin
+    aFinding.MarkError(Format('%d item names for %d images', [Length(aItemNames), aSource.Count]));
+    Exit;
+  end;
+  EnsureInverse;
+
+  // 2. export every image as straight-alpha PNG, then build the new components
+  lRoot := TConverterRoot.Create(nil);
+  try
+    lRoot.Name := 'ImageListConverterRoot';
+    lCollection := TImageCollection.Create(lRoot);
+    lCollection.Name := aCollectionName;
+    lVirtual := TVirtualImageList.Create(lRoot);
+    lVirtual.Name := aListName;
+    lVirtual.SetSize(aSource.Width, aSource.Height);
+    lVirtual.Tag := aSource.Tag;
+    lVirtual.DesignInfo := aSource.DesignInfo;
+    lDesign := LongRec(aSource.DesignInfo).Lo + cCollectionLeftOffset;
+    if lDesign > High(SmallInt) then
+      lDesign := LongRec(aSource.DesignInfo).Lo;
+    lCollection.DesignInfo := MakeLong(Word(lDesign), LongRec(aSource.DesignInfo).Hi);
+
+    lStore := nil;
+    lMask := nil;
+    lHasMaskBitmap := False;
+    if aSource.Count > 0 then
+    begin
+      if not ImageList_GetImageInfo(aSource.Handle, 0, lInfo) then
+      begin
+        aFinding.MarkError('ImageList_GetImageInfo failed');
+        Exit;
+      end;
+      ReadBitmapPixels(lInfo.hbmImage, lStore, lStoreWidth, lStoreHeight);
+      lHasMaskBitmap := lInfo.hbmMask <> 0;
+      if lHasMaskBitmap then
+        ReadBitmapPixels(lInfo.hbmMask, lMask, lMaskWidth, lMaskHeight);
+    end;
+    lDigits := Max(3, Length(IntToStr(aSource.Count - 1)));
+    for var lIndex := 0 to aSource.Count - 1 do
+    begin
+      if not ImageList_GetImageInfo(aSource.Handle, lIndex, lInfo) then
+      begin
+        aFinding.MarkError(Format('ImageList_GetImageInfo failed for image %d', [lIndex]));
+        Exit;
+      end;
+      lAlphaImage := False;
+      if aSource.ColorDepth = cd32Bit then
+        for var y := 0 to aSource.Height - 1 do
+        begin
+          for var x := 0 to aSource.Width - 1 do
+            if lStore[(lInfo.rcImage.Top + y) * lStoreWidth + lInfo.rcImage.Left + x].rgbReserved <> 0 then
+            begin
+              lAlphaImage := True;
+              Break;
+            end;
+          if lAlphaImage then
+            Break;
+        end;
+      lPng := TPngImage.CreateBlank(COLOR_RGBALPHA, 8, aSource.Width, aSource.Height);
+      try
+        lAnyVisible := False;
+        for var y := 0 to aSource.Height - 1 do
+        begin
+          lRow := lPng.Scanline[y];
+          for var x := 0 to aSource.Width - 1 do
+          begin
+            lPixel := lStore[(lInfo.rcImage.Top + y) * lStoreWidth + lInfo.rcImage.Left + x];
+            if lAlphaImage then
+              a := lPixel.rgbReserved
+            else if lHasMaskBitmap then
+            begin
+              lMaskPixel := lMask[(lInfo.rcImage.Top + y) * lMaskWidth + lInfo.rcImage.Left + x];
+              if (lMaskPixel.rgbRed or lMaskPixel.rgbGreen or lMaskPixel.rgbBlue) <> 0 then
+                a := 0
+              else
+                a := 255;
+            end else
+              a := 255;
+            if a = 0 then
+            begin
+              lRow^.rgbtBlue := 0;
+              lRow^.rgbtGreen := 0;
+              lRow^.rgbtRed := 0;
+            end else begin
+              lAnyVisible := True;
+              p := lPixel.rgbBlue;
+              lRow^.rgbtBlue := State.fInverse^[a, p];
+              p := lPixel.rgbGreen;
+              lRow^.rgbtGreen := State.fInverse^[a, p];
+              p := lPixel.rgbRed;
+              lRow^.rgbtRed := State.fInverse^[a, p];
+            end;
+            lPng.AlphaScanline[y]^[x] := a;
+            Inc(lRow);
+          end;
+        end;
+        if (not lAnyVisible) and (aSource.Width > 0) and (aSource.Height > 0) then
+        begin
+          // comctl32 treats a 32-bit image whose alpha is zero everywhere as opaque; one nearly invisible
+          // pixel keeps the image transparent (rendering difference at most 1 level on that pixel).
+          lPng.AlphaScanline[0]^[0] := 1;
+          aFinding.AddNote(Format('image %d is fully transparent; pixel (0,0) gets alpha 1 so comctl32 keeps ' +
+            'it transparent', [lIndex]));
+        end;
+        lPngBytes := SavePngToBytes(lPng);
+      finally
+        lPng.Free;
+      end;
+      if aItemNames <> nil then
+        lItemName := aItemNames[lIndex]
+      else
+        lItemName := Format('%s\%s', [aListName, Format('%.*d', [lDigits, lIndex])]);
+      lStream := TBytesStream.Create(lPngBytes);
+      try
+        lCollection.Add(lItemName, lStream);
+      finally
+        lStream.Free;
+      end;
+    end;
+    lVirtual.ImageCollection := lCollection;
+    for var lIndex := 0 to lCollection.Count - 1 do
+      lVirtual.Add(lCollection.Images[lIndex].Name, lIndex);
+    if lVirtual.Images.Count <> aSource.Count then
+    begin
+      aFinding.MarkError(Format('the new list has %d items instead of %d', [lVirtual.Images.Count,
+        aSource.Count]));
+      Exit;
+    end;
+
+    // 3. stream the real components to DFM text
+    lWritten := TMemoryStream.Create;
+    lText := TMemoryStream.Create;
+    try
+      lWritten.WriteComponent(lRoot);
+      lWritten.Position := 0;
+      ObjectBinaryToText(lWritten, lText);
+      SetLength(lPngBytes, lText.Size);
+      if lText.Size > 0 then
+        Move(lText.Memory^, lPngBytes[0], lText.Size);
+      lGenerated := TEncoding.UTF8.GetString(lPngBytes);
+      if (lGenerated <> '') and (lGenerated[1] = #$FEFF) then
+        Delete(lGenerated, 1, 1);
+    finally
+      lText.Free;
+      lWritten.Free;
+    end;
+  finally
+    lRoot.Free;
+  end;
+
+  // 4. cut the two child blocks out of the generated root and re-indent them
+  lDoc := TDfmDocument.Create('(generated)');
+  sb := TStringBuilder.Create;
+  try
+    if not lDoc.ParseText(lGenerated) then
+    begin
+      aFinding.MarkError('generated DFM text could not be parsed: ' + lDoc.ParseError);
+      Exit;
+    end;
+    for var lName in TArray<string>.Create(aCollectionName, aListName) do
+    begin
+      lChild := lDoc.FindObject(lName);
+      if (lChild = nil) or (lChild.Parent <> lDoc.Root) then
+      begin
+        aFinding.MarkError('generated DFM text misses ' + lName);
+        Exit;
+      end;
+      for var i := lChild.HeaderLine to lChild.EndLine do
+      begin
+        lLineText := lDoc.Lines[i];
+        if StartsStr(lChild.Indent, lLineText) then
+          lLineText := Copy(lLineText, Length(lChild.Indent) + 1, MaxInt);
+        sb.Append(aIndent).Append(lLineText).Append(#13#10);
+      end;
+    end;
+    aBlockText := sb.ToString;
+  finally
+    sb.Free;
+    lDoc.Free;
+  end;
+
+  // 5. verification: parse the new block, reload it, compare count, order and rendering
+  lWrapper := 'object ImageListConverterVerify: TConverterRoot'#13#10 + aBlockText + 'end'#13#10;
+  if not ParseDfmTextToBinary(lWrapper, lError) then
+  begin
+    aFinding.MarkError('new DFM block does not parse: ' + lError);
+    Exit;
+  end;
+  lVerifyRoot := TConverterRoot.Create(nil);
+  try
+    lInput := TBytesStream.Create(TEncoding.UTF8.GetPreamble + TEncoding.UTF8.GetBytes(lWrapper));
+    lBinary := TMemoryStream.Create;
+    try
+      try
+        ObjectTextToBinary(lInput, lBinary);
+        lBinary.Position := 0;
+        lReader := TReader.Create(lBinary, 4096);
+        try
+          lReader.ReadRootComponent(lVerifyRoot);
+        finally
+          lReader.Free;
+        end;
+      except
+        on e: Exception do
+        begin
+          aFinding.MarkError('reloading the new DFM block failed: ' + e.Message);
+          Exit;
+        end;
+      end;
+    finally
+      lBinary.Free;
+      lInput.Free;
+    end;
+    lVerifyCollection := lVerifyRoot.FindComponent(aCollectionName) as TImageCollection;
+    lVerifyList := lVerifyRoot.FindComponent(aListName) as TVirtualImageList;
+    if (lVerifyCollection = nil) or (lVerifyList = nil) then
+    begin
+      aFinding.MarkError('reloaded block misses the collection or the list');
+      Exit;
+    end;
+    if (lVerifyCollection.Count <> aSource.Count) or (lVerifyList.Images.Count <> aSource.Count) then
+    begin
+      aFinding.MarkError(Format('image count mismatch after reload: collection %d, list %d, original %d',
+        [lVerifyCollection.Count, lVerifyList.Images.Count, aSource.Count]));
+      Exit;
+    end;
+    if (lVerifyList.Width <> aSource.Width) or (lVerifyList.Height <> aSource.Height) then
+    begin
+      aFinding.MarkError('image size mismatch after reload');
+      Exit;
+    end;
+    for var lIndex := 0 to aSource.Count - 1 do
+      if (lVerifyList.Images[lIndex].CollectionIndex <> lIndex) or not SameText(
+        lVerifyList.Images[lIndex].CollectionName, lVerifyCollection.Images[lIndex].Name) then
+      begin
+        aFinding.MarkError(Format('item order mismatch at index %d', [lIndex]));
+        Exit;
+      end;
+    if State.fUseThemedEmulation then
+    begin
+      lVerifyCollection.OnGetBitmap := fProvider.GetBitmap;
+      aFinding.VerificationPath := 'TVirtualImageList with emulated visual-styles bitmap path (visual styles ' +
+        'are inactive in this session)';
+    end else
+      aFinding.VerificationPath := 'TVirtualImageList with the VCL visual-styles bitmap path';
+    lVerifyList.UpdateImageList;
+    if lVerifyList.Count <> aSource.Count then
+    begin
+      aFinding.MarkError(Format('rendered list has %d images instead of %d', [lVerifyList.Count,
+        aSource.Count]));
+      Exit;
+    end;
+    lMaxDiff := 0;
+    lDiffText := '';
+    for var lIndex := 0 to aSource.Count - 1 do
+    begin
+      RenderImageListImage(aSource.Handle, lIndex, aSource.Width, aSource.Height, 0, lOrigBlack);
+      RenderImageListImage(aSource.Handle, lIndex, aSource.Width, aSource.Height, 255, lOrigWhite);
+      RenderImageListImage(lVerifyList.Handle, lIndex, aSource.Width, aSource.Height, 0, lNewBlack);
+      RenderImageListImage(lVerifyList.Handle, lIndex, aSource.Width, aSource.Height, 255, lNewWhite);
+      for var k := 0 to High(lOrigBlack) do
+      begin
+        lDiff := Max(Max(Abs(lOrigBlack[k].rgbRed - lNewBlack[k].rgbRed),
+          Abs(lOrigBlack[k].rgbGreen - lNewBlack[k].rgbGreen)), Abs(lOrigBlack[k].rgbBlue - lNewBlack[k].rgbBlue));
+        lDiff := Max(lDiff, Max(Max(Abs(lOrigWhite[k].rgbRed - lNewWhite[k].rgbRed),
+          Abs(lOrigWhite[k].rgbGreen - lNewWhite[k].rgbGreen)), Abs(lOrigWhite[k].rgbBlue - lNewWhite[k].rgbBlue)));
+        if lDiff > lMaxDiff then
+        begin
+          lMaxDiff := lDiff;
+          lDiffImage := lIndex;
+          lDiffPixel := k;
+          lDiffText := Format('largest difference %d at image %d pixel (%d,%d): original on black/white ' +
+            '%d,%d,%d / %d,%d,%d, converted %d,%d,%d / %d,%d,%d', [lMaxDiff, lDiffImage,
+            lDiffPixel mod aSource.Width, lDiffPixel div aSource.Width, lOrigBlack[k].rgbRed,
+            lOrigBlack[k].rgbGreen, lOrigBlack[k].rgbBlue, lOrigWhite[k].rgbRed, lOrigWhite[k].rgbGreen,
+            lOrigWhite[k].rgbBlue, lNewBlack[k].rgbRed, lNewBlack[k].rgbGreen, lNewBlack[k].rgbBlue,
+            lNewWhite[k].rgbRed, lNewWhite[k].rgbGreen, lNewWhite[k].rgbBlue]);
+        end;
+      end;
+      if lMaxDiff > cMaxRoundingDiff then
+      begin
+        aFinding.MaxPixelDiff := lMaxDiff;
+        aFinding.Details.Add(lDiffText);
+        aFinding.MarkError(Format('image %d renders differently (max channel difference %d, allowed %d)',
+          [lIndex, lMaxDiff, cMaxRoundingDiff]));
+        Exit;
+      end;
+    end;
+    aFinding.MaxPixelDiff := lMaxDiff;
+    if lDiffText <> '' then
+      aFinding.AddNote(lDiffText);
+  finally
+    lVerifyRoot.Free;
+  end;
+  aFinding.CollectionName := aCollectionName;
+  Result := True;
+end;
+
+function ApplyTextEdits(const aText: string; aEdits: TList<TTextEdit>): string;
+begin
+  // apply edits from the end so earlier positions stay valid
+  aEdits.Sort(TComparer<TTextEdit>.Construct(
+    function(const aLeft, aRight: TTextEdit): Integer
+    begin
+      Result := CompareValue(aRight.Pos, aLeft.Pos);
+    end));
+  Result := aText;
+  for var lItem in aEdits do
+  begin
+    Delete(Result, lItem.Pos, lItem.DeleteLen);
+    Insert(lItem.Text, Result, lItem.Pos);
+  end;
+end;
+
+function TConverterAccess.AddUsesEdit(aUnit: TPasUnitInfo; const aText, aLineBreak: string;
+  aEdits: TList<TTextEdit>; out aError: string): Boolean;
+var
   lTokens: TArray<TPasToken>;
-  lTypeIndex, lLineStart, lUsesIndex, lEndIndex, lAnchorEnd, lAnchorLineStart, lAnchorLineEnd: Integer;
-  lCandidate: TCandidate;
-  lIndent, lMissing, lUnitName, lAnchorLine, lInsert: string;
+  lEdit: TTextEdit;
   lPresent: TStringList;
-  lAnchorIndex, lLastVclIndex, lLastUnitEnd: Integer;
-  lStartIndex, lTokenIndex: Integer;
+  lUsesIndex, lEndIndex, lAnchorEnd, lAnchorLineStart, lAnchorLineEnd: Integer;
+  lAnchorIndex, lLastVclIndex, lLastUnitEnd, lTokenIndex: Integer;
+  lIndent, lMissing, lUnitName, lAnchorLine, lInsert: string;
 
   function ReadDottedName(aIndex: Integer; out aEndIndex: Integer): string;
   begin
@@ -2859,46 +3534,11 @@ var
 
 begin
   Result := False;
-  aNewText := '';
   aError := '';
   lTokens := aUnit.Tokens;
-  lEdits := TList<TTextEdit>.Create;
   lPresent := TStringList.Create;
   try
     lPresent.CaseSensitive := False;
-    for var i := 0 to aCandidates.Count - 1 do
-    begin
-      lCandidate := aCandidates[i];
-      if lCandidate.fFieldTokenIndex < 0 then
-      begin
-        aError := 'field declaration index missing for ' + lCandidate.fObj.Name;
-        Exit;
-      end;
-      lTypeIndex := lCandidate.fFieldTokenIndex + 2;
-      while aUnit.IsSymbol(lTypeIndex + 1, '.') do
-        Inc(lTypeIndex, 2);
-      // type: everything from the first type token to the class name, e.g. "Vcl.Controls.TImageList"
-      lEdit.Pos := lTokens[lCandidate.fFieldTokenIndex + 2].Pos;
-      lEdit.DeleteLen := lTokens[lTypeIndex].Pos + lTokens[lTypeIndex].Len - lEdit.Pos;
-      lEdit.Text := 'TVirtualImageList';
-      lEdits.Add(lEdit);
-      // new collection field on its own line before the list field
-      lLineStart := lTokens[lCandidate.fFieldTokenIndex].Pos;
-      while (lLineStart > 1) and not CharInSet(aText[lLineStart - 1], [#10, #13]) do
-        Dec(lLineStart);
-      lIndent := Copy(aText, lLineStart, lTokens[lCandidate.fFieldTokenIndex].Pos - lLineStart);
-      if Trim(lIndent) <> '' then
-      begin
-        aError := Format('%s(%d): %s does not start its own line', [aUnit.FileName,
-          lTokens[lCandidate.fFieldTokenIndex].Line, lCandidate.fObj.Name]);
-        Exit;
-      end;
-      lEdit.Pos := lLineStart;
-      lEdit.DeleteLen := 0;
-      lEdit.Text := lIndent + aCollectionNames[i] + ': TImageCollection;' + aLineBreak;
-      lEdits.Add(lEdit);
-    end;
-
     // interface uses clause
     lUsesIndex := -1;
     for var i := 0 to High(lTokens) do
@@ -2916,8 +3556,7 @@ begin
     lAnchorIndex := -1;
     lLastVclIndex := -1;
     lLastUnitEnd := -1;
-    lStartIndex := lUsesIndex + 1;
-    lTokenIndex := lStartIndex;
+    lTokenIndex := lUsesIndex + 1;
     while (lTokenIndex < Length(lTokens)) and not aUnit.IsSymbol(lTokenIndex, ';') do
     begin
       if lTokens[lTokenIndex].Kind = ptkIdent then
@@ -2975,24 +3614,126 @@ begin
       lEdit.Pos := lAnchorEnd;
       lEdit.DeleteLen := 0;
       lEdit.Text := lInsert;
-      lEdits.Add(lEdit);
+      aEdits.Add(lEdit);
     end;
 
-    // apply edits from the end so earlier positions stay valid
-    lEdits.Sort(TComparer<TTextEdit>.Construct(
-      function(const aLeft, aRight: TTextEdit): Integer
-      begin
-        Result := CompareValue(aRight.Pos, aLeft.Pos);
-      end));
-    aNewText := aText;
-    for var lItem in lEdits do
-    begin
-      Delete(aNewText, lItem.Pos, lItem.DeleteLen);
-      Insert(lItem.Text, aNewText, lItem.Pos);
-    end;
     Result := True;
   finally
     lPresent.Free;
+  end;
+end;
+
+function TConverterAccess.EditPasText(aUnit: TPasUnitInfo; const aText: string; aCandidates: TList<TCandidate>;
+  aCollectionNames: TStringList; const aLineBreak: string; out aNewText, aError: string): Boolean;
+var
+  lEdits: TList<TTextEdit>;
+  lEdit: TTextEdit;
+  lTokens: TArray<TPasToken>;
+  lTypeIndex, lLineStart: Integer;
+  lCandidate: TCandidate;
+  lIndent: string;
+begin
+  Result := False;
+  aNewText := '';
+  aError := '';
+  lTokens := aUnit.Tokens;
+  lEdits := TList<TTextEdit>.Create;
+  try
+    for var i := 0 to aCandidates.Count - 1 do
+    begin
+      lCandidate := aCandidates[i];
+      if lCandidate.fFieldTokenIndex < 0 then
+      begin
+        aError := 'field declaration index missing for ' + lCandidate.fObj.Name;
+        Exit;
+      end;
+      lTypeIndex := lCandidate.fFieldTokenIndex + 2;
+      while aUnit.IsSymbol(lTypeIndex + 1, '.') do
+        Inc(lTypeIndex, 2);
+      // type: everything from the first type token to the class name, e.g. "Vcl.Controls.TImageList"
+      lEdit.Pos := lTokens[lCandidate.fFieldTokenIndex + 2].Pos;
+      lEdit.DeleteLen := lTokens[lTypeIndex].Pos + lTokens[lTypeIndex].Len - lEdit.Pos;
+      lEdit.Text := 'TVirtualImageList';
+      lEdits.Add(lEdit);
+      // new collection field on its own line before the list field
+      lLineStart := lTokens[lCandidate.fFieldTokenIndex].Pos;
+      while (lLineStart > 1) and not CharInSet(aText[lLineStart - 1], [#10, #13]) do
+        Dec(lLineStart);
+      lIndent := Copy(aText, lLineStart, lTokens[lCandidate.fFieldTokenIndex].Pos - lLineStart);
+      if Trim(lIndent) <> '' then
+      begin
+        aError := Format('%s(%d): %s does not start its own line', [aUnit.FileName,
+          lTokens[lCandidate.fFieldTokenIndex].Line, lCandidate.fObj.Name]);
+        Exit;
+      end;
+      lEdit.Pos := lLineStart;
+      lEdit.DeleteLen := 0;
+      lEdit.Text := lIndent + aCollectionNames[i] + ': TImageCollection;' + aLineBreak;
+      lEdits.Add(lEdit);
+    end;
+
+    if not AddUsesEdit(aUnit, aText, aLineBreak, lEdits, aError) then
+      Exit;
+    aNewText := ApplyTextEdits(aText, lEdits);
+    Result := True;
+  finally
+    lEdits.Free;
+  end;
+end;
+
+function TConverterAccess.EditGlyphPasText(aUnit: TPasUnitInfo; const aText, aClassName: string; aListNames,
+  aCollectionNames: TStringList; const aLineBreak: string; out aNewText, aError: string): Boolean;
+var
+  lEdits: TList<TTextEdit>;
+  lEdit: TTextEdit;
+  lTokens: TArray<TPasToken>;
+  lBody, lLineStart, lHeaderStart: Integer;
+  lIndent: string;
+  sb: TStringBuilder;
+begin
+  Result := False;
+  aNewText := '';
+  aError := '';
+  lTokens := aUnit.Tokens;
+  lBody := FindClassBody(aUnit, aClassName, aError);
+  if lBody < 0 then
+    Exit;
+  // the new fields go before the first member, i.e. into the published section the designer maintains
+  lLineStart := LineStartAt(aText, lTokens[lBody].Pos);
+  lIndent := Copy(aText, lLineStart, lTokens[lBody].Pos - lLineStart);
+  if Trim(lIndent) <> '' then
+  begin
+    aError := Format('%s(%d): the first member of %s does not start its own line', [aUnit.FileName,
+      lTokens[lBody].Line, aClassName]);
+    Exit;
+  end;
+  if aUnit.IsIdent(lBody, 'private') or aUnit.IsIdent(lBody, 'protected') or aUnit.IsIdent(lBody, 'public') or
+    aUnit.IsIdent(lBody, 'published') or aUnit.IsIdent(lBody, 'strict') or aUnit.IsIdent(lBody, 'end') then
+  begin
+    lHeaderStart := LineStartAt(aText, lTokens[lBody - 1].Pos);
+    lIndent := LeadingWhitespace(Copy(aText, lHeaderStart, lTokens[lBody - 1].Pos - lHeaderStart)) + '  ';
+  end;
+  sb := TStringBuilder.Create;
+  try
+    for var i := 0 to aListNames.Count - 1 do
+    begin
+      sb.Append(lIndent).Append(aCollectionNames[i]).Append(': TImageCollection;').Append(aLineBreak);
+      sb.Append(lIndent).Append(aListNames[i]).Append(': TVirtualImageList;').Append(aLineBreak);
+    end;
+    lEdit.Text := sb.ToString;
+  finally
+    sb.Free;
+  end;
+  lEdit.Pos := lLineStart;
+  lEdit.DeleteLen := 0;
+  lEdits := TList<TTextEdit>.Create;
+  try
+    lEdits.Add(lEdit);
+    if not AddUsesEdit(aUnit, aText, aLineBreak, lEdits, aError) then
+      Exit;
+    aNewText := ApplyTextEdits(aText, lEdits);
+    Result := True;
+  finally
     lEdits.Free;
   end;
 end;
@@ -3006,7 +3747,7 @@ begin
   try
     for var lCandidate in State.fCandidates do
     begin
-      if lCandidate.fFinding.Status <> icsConvertible then
+      if lCandidate.fIsGlyph or (lCandidate.fFinding.Status <> icsConvertible) then
         Continue;
       if not lByDoc.TryGetValue(lCandidate.fDoc, lList) then
       begin
@@ -3018,6 +3759,23 @@ begin
     for var lDoc in State.fIncludedDocs do
       if lByDoc.TryGetValue(lDoc, lList) then
         ConvertDocument(lDoc, lList[0].fFileResult, lList);
+
+    // glyphs run after the lists so a file whose lists changed in this run is left for the next run
+    lByDoc.Clear;
+    for var lCandidate in State.fCandidates do
+    begin
+      if not lCandidate.fIsGlyph or (lCandidate.fFinding.Status <> icsConvertible) then
+        Continue;
+      if not lByDoc.TryGetValue(lCandidate.fDoc, lList) then
+      begin
+        lList := TList<TCandidate>.Create;
+        lByDoc.Add(lCandidate.fDoc, lList);
+      end;
+      lList.Add(lCandidate);
+    end;
+    for var lDoc in State.fIncludedDocs do
+      if lByDoc.TryGetValue(lDoc, lList) then
+        ConvertGlyphDocument(lDoc, lList[0].fFileResult, lList);
   finally
     lByDoc.Free;
   end;
@@ -3138,30 +3896,279 @@ begin
       FailAll(lError);
       Exit;
     end;
-    aFileResult.NewDfmBytes := EncodeTextLike(aDoc.Content, lNewDfm);
-    aFileResult.NewPasBytes := EncodeTextLike(lPasContent, lNewPas);
-    if not BytesEqual(EncodeTextLike(aDoc.Content, aDoc.Content.Text), aDoc.Content.Bytes) then
-    begin
-      FailAll('DFM encoding round trip failed');
-      Exit;
-    end;
-    aFileResult.Status := ifsWouldChange;
-    if fOwner.fOptions.Apply then
-    begin
-      try
-        ApplyResult(aFileResult, aDoc.Content.Bytes, lPasContent.Bytes);
-        aFileResult.Status := ifsWritten;
-        for lCandidate in aCandidates do
-          lCandidate.fFinding.Status := icsConverted;
-      except
-        on e: Exception do
-          FailAll('writing failed: ' + e.Message);
-      end;
-    end;
+    if not FinishDocument(aDoc, aFileResult, aCandidates, lPasContent, lNewDfm, lNewPas, lError) then
+      FailAll(lError);
   finally
     lBlocks.Free;
     lCollectionNames.Free;
     lUsedNames.Free;
+  end;
+end;
+
+function TConverterAccess.FinishDocument(aDoc: TDfmDocument; aFileResult: TImageListFileResult;
+  aCandidates: TList<TCandidate>; const aPasContent: TTextFileContent; const aNewDfm, aNewPas: string;
+  out aError: string): Boolean;
+begin
+  Result := False;
+  aError := '';
+  aFileResult.NewDfmBytes := EncodeTextLike(aDoc.Content, aNewDfm);
+  aFileResult.NewPasBytes := EncodeTextLike(aPasContent, aNewPas);
+  if not BytesEqual(EncodeTextLike(aDoc.Content, aDoc.Content.Text), aDoc.Content.Bytes) then
+  begin
+    aError := 'DFM encoding round trip failed';
+    Exit;
+  end;
+  aFileResult.Status := ifsWouldChange;
+  if fOwner.fOptions.Apply then
+  begin
+    try
+      ApplyResult(aFileResult, aDoc.Content.Bytes, aPasContent.Bytes);
+    except
+      on e: Exception do
+      begin
+        aError := 'writing failed: ' + e.Message;
+        Exit;
+      end;
+    end;
+    aFileResult.Status := ifsWritten;
+    for var c in aCandidates do
+      c.fFinding.Status := icsConverted;
+  end;
+  Result := True;
+end;
+
+procedure TConverterAccess.ConvertGlyphDocument(aDoc: TDfmDocument; aFileResult: TImageListFileResult;
+  aCandidates: TList<TCandidate>);
+var
+  lUnit: TPasUnitInfo;
+  lPasContent: TTextFileContent;
+  lError, lNewDfm, lNewPas, lListName, lCollectionName, lKey, lBlock, lBlocks, lLineBreak, lIndent: string;
+  lSizes: TList<TPoint>;
+  lSize: TPoint;
+  lSource: TImageList;
+  lStateImage: TBitmap;
+  lItemNames: TList<string>;
+  lKeys: TDictionary<string, Integer>;
+  lUsedNames, lListNames, lCollectionNames: TStringList;
+  lGroupFinding: TImageListFinding;
+  lIndex, lLine: Integer;
+  lFailed: Boolean;
+  lGlyphLines: TDictionary<Integer, TCandidate>;
+  lNumGlyphsLines: TList<Integer>;
+  lCandidate: TCandidate;
+  sb: TStringBuilder;
+
+  procedure FailAll(const aMessage: string);
+  begin
+    aFileResult.Status := ifsError;
+    aFileResult.ErrorMessage := aMessage;
+    for var c in aCandidates do
+      if c.fFinding.Status = icsConvertible then
+        c.fFinding.MarkError('file not converted: ' + aMessage);
+  end;
+
+  function InGroup(aCandidate: TCandidate): Boolean;
+  begin
+    Result := (aCandidate.fGlyph.Width div aCandidate.fNumGlyphs = lSize.X) and
+      (aCandidate.fGlyph.Height = lSize.Y);
+  end;
+
+begin
+  if aFileResult.Status in [ifsWouldChange, ifsWritten, ifsError] then
+  begin
+    for var c in aCandidates do
+      c.fFinding.AddSkip(isrListConversionPending, Format('%s: the image lists of this file change in this run',
+        [aDoc.FileName]));
+    Exit;
+  end;
+  if not State.fUnitsByFile.TryGetValue(LowerCase(aFileResult.PasFile), lUnit) then
+  begin
+    FailAll('unit not scanned');
+    Exit;
+  end;
+  if not LoadTextFile(aFileResult.PasFile, lPasContent, lError) then
+  begin
+    FailAll(lError);
+    Exit;
+  end;
+  if not ParseDfmTextToBinary(aDoc.Content.Text, lError) then
+  begin
+    FailAll('the original DFM does not parse: ' + lError);
+    Exit;
+  end;
+  lLineBreak := aDoc.Content.LineBreak;
+  lSizes := TList<TPoint>.Create;
+  lUsedNames := TStringList.Create;
+  lListNames := TStringList.Create;
+  lCollectionNames := TStringList.Create;
+  lGlyphLines := TDictionary<Integer, TCandidate>.Create;
+  lNumGlyphsLines := TList<Integer>.Create;
+  try
+    lUsedNames.CaseSensitive := False;
+    // one TVirtualImageList per glyph size
+    for var c in aCandidates do
+    begin
+      lSize := Point(c.fGlyph.Width div c.fNumGlyphs, c.fGlyph.Height);
+      if not lSizes.Contains(lSize) then
+        lSizes.Add(lSize);
+    end;
+    lSizes.Sort(TComparer<TPoint>.Construct(
+      function(const aLeft, aRight: TPoint): Integer
+      begin
+        Result := CompareValue(aLeft.X, aRight.X);
+        if Result = 0 then
+          Result := CompareValue(aLeft.Y, aRight.Y);
+      end));
+
+    lFailed := False;
+    lBlocks := '';
+    for var lGroupIndex := 0 to lSizes.Count - 1 do
+    begin
+      lSize := lSizes[lGroupIndex];
+      lKey := aDoc.Root.Name + 'Glyphs' + IntToStr(lSize.X);
+      if lSize.X <> lSize.Y then
+        lKey := lKey + 'x' + IntToStr(lSize.Y);
+      lListName := UniqueComponentName(lUnit, lKey, lUsedNames);
+      lCollectionName := UniqueComponentName(lUnit, lListName + cCollectionSuffix, lUsedNames);
+      lListNames.Add(lListName);
+      lCollectionNames.Add(lCollectionName);
+      lSource := TImageList.CreateSize(lSize.X, lSize.Y);
+      lItemNames := TList<string>.Create;
+      lKeys := TDictionary<string, Integer>.Create;
+      lGroupFinding := TImageListFinding.Create;
+      try
+        try
+          lSource.DesignInfo := MakeLong(Word(cGlyphListLeft + lGroupIndex * cGlyphListSpacing),
+            Word(cGlyphListTop));
+          // every distinct sub-glyph once, named after the first button that shows it
+          for var c in aCandidates do
+          begin
+            if not InGroup(c) then
+              Continue;
+            for var s := 0 to c.fNumGlyphs - 1 do
+            begin
+              lStateImage := CreateGlyphStateBitmap(c.fGlyph, c.fNumGlyphs, s);
+              try
+                lKey := GlyphPixelKey(lStateImage);
+                if not lKeys.TryGetValue(lKey, lIndex) then
+                begin
+                  lIndex := lSource.AddMasked(lStateImage, clDefault);
+                  if lIndex <> lItemNames.Count then
+                    raise EImageListConversion.CreateFmt('adding sub-glyph %d of %s failed', [s, c.fObj.Name]);
+                  lKeys.Add(lKey, lIndex);
+                  lItemNames.Add(c.fObj.Name + cGlyphStateSuffixes[s]);
+                end;
+              finally
+                lStateImage.Free;
+              end;
+              c.fImageIndexes[s] := lIndex;
+            end;
+          end;
+          if BuildVirtualListBlock(lSource, lListName, lCollectionName, lItemNames.ToArray, aDoc.Root.Indent + '  ',
+            lGroupFinding, lBlock) then
+            lBlocks := lBlocks + lBlock
+          else
+            lFailed := True;
+        except
+          on e: Exception do
+          begin
+            lGroupFinding.MarkError(e.ClassName + ': ' + e.Message);
+            lFailed := True;
+          end;
+        end;
+        for var c in aCandidates do
+        begin
+          if not InGroup(c) then
+            Continue;
+          if lGroupFinding.Status = icsError then
+          begin
+            c.fFinding.MarkError(Format('glyph list %s: %s', [lListName, lGroupFinding.ErrorMessage]));
+            c.fFinding.Details.AddStrings(lGroupFinding.Details);
+            Continue;
+          end;
+          c.fFinding.TargetListName := lListName;
+          c.fFinding.CollectionName := lCollectionName;
+          c.fFinding.MaxPixelDiff := lGroupFinding.MaxPixelDiff;
+          c.fFinding.VerificationPath := lGroupFinding.VerificationPath;
+          c.fFinding.AddNote(Format('%s: %s', [lListName, GlyphIndexText(c)]));
+          for var lNote in lGroupFinding.Notes do
+            c.fFinding.AddNote(lNote);
+        end;
+      finally
+        lGroupFinding.Free;
+        lKeys.Free;
+        lItemNames.Free;
+        lSource.Free;
+      end;
+    end;
+    if lFailed then
+    begin
+      aFileResult.Status := ifsError;
+      aFileResult.ErrorMessage := 'at least one glyph list failed verification; nothing is written for this file';
+      for var c in aCandidates do
+        if c.fFinding.Status = icsConvertible then
+          c.fFinding.AddNote('not written: another glyph list in this file failed');
+      Exit;
+    end;
+
+    // new DFM text: Glyph.Data/NumGlyphs become Images and image indexes, the new components close the root
+    for var c in aCandidates do
+    begin
+      lGlyphLines.Add(c.fGlyphLine, c);
+      if c.fNumGlyphsLine >= 0 then
+        lNumGlyphsLines.Add(c.fNumGlyphsLine);
+    end;
+    if lLineBreak <> #13#10 then
+      lBlocks := StringReplace(lBlocks, #13#10, lLineBreak, [rfReplaceAll]);
+    sb := TStringBuilder.Create;
+    try
+      lLine := 0;
+      while lLine <= High(aDoc.Lines) do
+      begin
+        if lLine = aDoc.Root.EndLine then
+          sb.Append(lBlocks);
+        if lGlyphLines.TryGetValue(lLine, lCandidate) then
+        begin
+          lIndent := LeadingWhitespace(aDoc.Lines[lLine]);
+          sb.Append(lIndent).Append('Images = ').Append(lCandidate.fFinding.TargetListName).Append(lLineBreak);
+          for var s := 0 to lCandidate.fNumGlyphs - 1 do
+            sb.Append(lIndent).Append(cGlyphStateProperties[s]).Append(' = ').Append(lCandidate.fImageIndexes[s])
+              .Append(lLineBreak);
+          lLine := lCandidate.fGlyphEndLine + 1;
+          Continue;
+        end;
+        if lNumGlyphsLines.Contains(lLine) then
+        begin
+          Inc(lLine);
+          Continue;
+        end;
+        sb.Append(aDoc.Lines[lLine]).Append(aDoc.Breaks[lLine]);
+        Inc(lLine);
+      end;
+      lNewDfm := sb.ToString;
+    finally
+      sb.Free;
+    end;
+    if not ParseDfmTextToBinary(lNewDfm, lError) then
+    begin
+      FailAll('the converted DFM does not parse: ' + lError);
+      Exit;
+    end;
+    if not EditGlyphPasText(lUnit, lPasContent.Text, aDoc.Root.ObjClassName, lListNames, lCollectionNames,
+      lPasContent.LineBreak, lNewPas, lError) then
+    begin
+      FailAll(lError);
+      Exit;
+    end;
+    if not FinishDocument(aDoc, aFileResult, aCandidates, lPasContent, lNewDfm, lNewPas, lError) then
+      FailAll(lError);
+  finally
+    lNumGlyphsLines.Free;
+    lGlyphLines.Free;
+    lCollectionNames.Free;
+    lListNames.Free;
+    lUsedNames.Free;
+    lSizes.Free;
   end;
 end;
 
@@ -3291,11 +4298,39 @@ begin
 end;
 
 type
-  TReportTotals = record
-    DfmFiles, BinaryDfms, FileErrors, FilesChanged: Integer;
-    Lists, Convertible, Converted, Skipped, NotConverted, ListErrors: Integer;
+  TReportCounts = record
+    Total, Convertible, Converted, Skipped, NotConverted, Errors: Integer;
     SkipCounts: array [TImageListSkipReason] of Integer;
   end;
+
+  TReportTotals = record
+    DfmFiles, BinaryDfms, FileErrors, FilesChanged: Integer;
+    Lists: TReportCounts;
+    Glyphs: TReportCounts;
+  end;
+
+procedure CountFinding(var aCounts: TReportCounts; aFinding: TImageListFinding);
+begin
+  if aFinding.Status = icsNotConverted then
+  begin
+    Inc(aCounts.NotConverted);
+    Exit;
+  end;
+  Inc(aCounts.Total);
+  case aFinding.Status of
+    icsConvertible:
+      Inc(aCounts.Convertible);
+    icsConverted:
+      Inc(aCounts.Converted);
+    icsSkipped:
+      Inc(aCounts.Skipped);
+    icsError:
+      Inc(aCounts.Errors);
+  end;
+  for var lReason := Low(TImageListSkipReason) to High(TImageListSkipReason) do
+    if lReason in aFinding.SkipReasons then
+      Inc(aCounts.SkipCounts[lReason]);
+end;
 
 function ComputeTotals(aResults: TObjectList<TImageListFileResult>): TReportTotals;
 begin
@@ -3312,28 +4347,22 @@ begin
         Inc(Result.FilesChanged);
     end;
     for var lFinding in lResult.Findings do
-    begin
-      if lFinding.Status = icsNotConverted then
-      begin
-        Inc(Result.NotConverted);
-        Continue;
-      end;
-      Inc(Result.Lists);
-      case lFinding.Status of
-        icsConvertible:
-          Inc(Result.Convertible);
-        icsConverted:
-          Inc(Result.Converted);
-        icsSkipped:
-          Inc(Result.Skipped);
-        icsError:
-          Inc(Result.ListErrors);
-      end;
-      for var lReason := Low(TImageListSkipReason) to High(TImageListSkipReason) do
-        if lReason in lFinding.SkipReasons then
-          Inc(Result.SkipCounts[lReason]);
-    end;
+      if lFinding.IsGlyph then
+        CountFinding(Result.Glyphs, lFinding)
+      else
+        CountFinding(Result.Lists, lFinding);
   end;
+end;
+
+procedure AppendCounts(sb: TStringBuilder; const aCounts: TReportCounts);
+begin
+  sb.AppendFormat('  convertible (verified): %d', [aCounts.Convertible]).AppendLine;
+  sb.AppendFormat('  converted: %d', [aCounts.Converted]).AppendLine;
+  sb.AppendFormat('  skipped: %d', [aCounts.Skipped]).AppendLine;
+  for var lReason := Low(TImageListSkipReason) to High(TImageListSkipReason) do
+    if aCounts.SkipCounts[lReason] > 0 then
+      sb.AppendFormat('    %s: %d', [ImageListSkipReasonText(lReason), aCounts.SkipCounts[lReason]]).AppendLine;
+  sb.AppendFormat('  errors: %d', [aCounts.Errors]).AppendLine;
 end;
 
 function TImageListConverter.BuildSummaryText: string;
@@ -3351,15 +4380,18 @@ begin
     sb.AppendFormat('DFM files: %d (binary skipped: %d, file errors: %d, files that %s: %d)',
       [lTotals.DfmFiles, lTotals.BinaryDfms, lTotals.FileErrors, IfThen(fOptions.Apply, 'were written',
       'would change'), lTotals.FilesChanged]).AppendLine;
-    sb.AppendFormat('TImageList components: %d', [lTotals.Lists]).AppendLine;
-    sb.AppendFormat('  convertible (verified): %d', [lTotals.Convertible]).AppendLine;
-    sb.AppendFormat('  converted: %d', [lTotals.Converted]).AppendLine;
-    sb.AppendFormat('  skipped: %d', [lTotals.Skipped]).AppendLine;
-    for var lReason := Low(TImageListSkipReason) to High(TImageListSkipReason) do
-      if lTotals.SkipCounts[lReason] > 0 then
-        sb.AppendFormat('    %s: %d', [ImageListSkipReasonText(lReason), lTotals.SkipCounts[lReason]]).AppendLine;
-    sb.AppendFormat('  errors: %d', [lTotals.ListErrors]).AppendLine;
-    sb.AppendFormat('Other image-list classes (not converted): %d', [lTotals.NotConverted]).AppendLine;
+    if fOptions.ConvertImageLists then
+    begin
+      sb.AppendFormat('TImageList components: %d', [lTotals.Lists.Total]).AppendLine;
+      AppendCounts(sb, lTotals.Lists);
+      sb.AppendFormat('Other image-list classes (not converted): %d', [lTotals.Lists.NotConverted]).AppendLine;
+    end;
+    if fOptions.ConvertGlyphs then
+    begin
+      sb.AppendFormat('Button glyphs (TBitBtn, TSpeedButton): %d', [lTotals.Glyphs.Total]).AppendLine;
+      AppendCounts(sb, lTotals.Glyphs);
+      sb.AppendFormat('Other classes with a Glyph (not converted): %d', [lTotals.Glyphs.NotConverted]).AppendLine;
+    end;
     Result := sb.ToString;
   finally
     sb.Free;
@@ -3371,35 +4403,53 @@ begin
   Result := StringReplace(aText, '|', '\|', [rfReplaceAll]);
 end;
 
+function FindingReasons(aFinding: TImageListFinding): string;
+begin
+  Result := '';
+  for var lReason := Low(TImageListSkipReason) to High(TImageListSkipReason) do
+    if lReason in aFinding.SkipReasons then
+      Result := Result + IfThen(Result <> '', ', ', '') + ImageListSkipReasonKey(lReason);
+  if aFinding.Status = icsError then
+    Result := Result + IfThen(Result <> '', ', ', '') + 'error';
+end;
+
 function TImageListConverter.BuildMarkdownReport: string;
 var
   sb: TStringBuilder;
-  lTotals: TReportTotals;
-  lReasons: string;
 begin
-  lTotals := ComputeTotals(fResults);
   sb := TStringBuilder.Create;
   try
     sb.AppendLine('# TImageList conversion report').AppendLine;
     sb.AppendLine('```text').Append(BuildSummaryText).AppendLine('```').AppendLine;
-    sb.AppendLine('## Lists').AppendLine;
-    sb.AppendLine('| DFM | Line | Owner | Name | Class | Status | Images | Size | Depth | Max diff | Reasons |');
-    sb.AppendLine('|---|---|---|---|---|---|---|---|---|---|---|');
-    for var lResult in fResults do
-      for var lFinding in lResult.Findings do
-      begin
-        lReasons := '';
-        for var lReason := Low(TImageListSkipReason) to High(TImageListSkipReason) do
-          if lReason in lFinding.SkipReasons then
-            lReasons := lReasons + IfThen(lReasons <> '', ', ', '') + ImageListSkipReasonKey(lReason);
-        if lFinding.Status = icsError then
-          lReasons := lReasons + IfThen(lReasons <> '', ', ', '') + 'error';
-        sb.AppendFormat('| %s | %d | %s | %s | %s | %s | %d | %dx%d | %s | %d | %s |', [MarkdownEscape(
-          lResult.DfmFile), lFinding.Line, lFinding.OwnerName, lFinding.ListName, lFinding.ListClass,
-          ImageListStatusText(lFinding.Status), lFinding.ImageCount, lFinding.ImageWidth, lFinding.ImageHeight,
-          lFinding.ColorDepth, lFinding.MaxPixelDiff, lReasons]).AppendLine;
-      end;
-    sb.AppendLine.AppendLine('## Details').AppendLine;
+    if fOptions.ConvertImageLists then
+    begin
+      sb.AppendLine('## Lists').AppendLine;
+      sb.AppendLine('| DFM | Line | Owner | Name | Class | Status | Images | Size | Depth | Max diff | Reasons |');
+      sb.AppendLine('|---|---|---|---|---|---|---|---|---|---|---|');
+      for var lResult in fResults do
+        for var lFinding in lResult.Findings do
+          if not lFinding.IsGlyph then
+            sb.AppendFormat('| %s | %d | %s | %s | %s | %s | %d | %dx%d | %s | %d | %s |', [MarkdownEscape(
+              lResult.DfmFile), lFinding.Line, lFinding.OwnerName, lFinding.ListName, lFinding.ListClass,
+              ImageListStatusText(lFinding.Status), lFinding.ImageCount, lFinding.ImageWidth, lFinding.ImageHeight,
+              lFinding.ColorDepth, lFinding.MaxPixelDiff, FindingReasons(lFinding)]).AppendLine;
+      sb.AppendLine;
+    end;
+    if fOptions.ConvertGlyphs then
+    begin
+      sb.AppendLine('## Button glyphs').AppendLine;
+      sb.AppendLine('| DFM | Line | Owner | Button | Class | Status | Glyphs | Size | List | Max diff | Reasons |');
+      sb.AppendLine('|---|---|---|---|---|---|---|---|---|---|---|');
+      for var lResult in fResults do
+        for var lFinding in lResult.Findings do
+          if lFinding.IsGlyph then
+            sb.AppendFormat('| %s | %d | %s | %s | %s | %s | %d | %dx%d | %s | %d | %s |', [MarkdownEscape(
+              lResult.DfmFile), lFinding.Line, lFinding.OwnerName, lFinding.ListName, lFinding.ListClass,
+              ImageListStatusText(lFinding.Status), lFinding.ImageCount, lFinding.ImageWidth, lFinding.ImageHeight,
+              lFinding.TargetListName, lFinding.MaxPixelDiff, FindingReasons(lFinding)]).AppendLine;
+      sb.AppendLine;
+    end;
+    sb.AppendLine('## Details').AppendLine;
     for var lResult in fResults do
     begin
       if (lResult.Findings.Count = 0) and (lResult.Status <> ifsError) then
@@ -3418,6 +4468,8 @@ begin
           sb.AppendFormat('  - %s', [lDetail]).AppendLine;
         for var lNote in lFinding.Notes do
           sb.AppendFormat('  - note: %s', [lNote]).AppendLine;
+        if lFinding.TargetListName <> '' then
+          sb.AppendFormat('  - new list: %s', [lFinding.TargetListName]).AppendLine;
         if lFinding.CollectionName <> '' then
           sb.AppendFormat('  - new collection: %s; verified: %s; max channel difference %d', [
             lFinding.CollectionName, lFinding.VerificationPath, lFinding.MaxPixelDiff]).AppendLine;
@@ -3436,9 +4488,26 @@ begin
   end;
 end;
 
+function CountsToJson(const aCounts: TReportCounts; const aTotalName, aOtherName: string): TJSONObject;
+var
+  lSkipObj: TJSONObject;
+begin
+  Result := TJSONObject.Create;
+  Result.AddPair(aTotalName, TJSONNumber.Create(aCounts.Total));
+  Result.AddPair('convertible', TJSONNumber.Create(aCounts.Convertible));
+  Result.AddPair('converted', TJSONNumber.Create(aCounts.Converted));
+  Result.AddPair('skipped', TJSONNumber.Create(aCounts.Skipped));
+  Result.AddPair('errors', TJSONNumber.Create(aCounts.Errors));
+  Result.AddPair(aOtherName, TJSONNumber.Create(aCounts.NotConverted));
+  lSkipObj := TJSONObject.Create;
+  Result.AddPair('skipReasons', lSkipObj);
+  for var lReason := Low(TImageListSkipReason) to High(TImageListSkipReason) do
+    lSkipObj.AddPair(ImageListSkipReasonKey(lReason), TJSONNumber.Create(aCounts.SkipCounts[lReason]));
+end;
+
 function TImageListConverter.BuildJsonReport: string;
 var
-  lRoot, lSummary, lFileObj, lListObj, lSkipObj: TJSONObject;
+  lRoot, lSummary, lFileObj, lListObj: TJSONObject;
   lFiles, lLists, lArray: TJSONArray;
   lTotals: TReportTotals;
 begin
@@ -3446,22 +4515,14 @@ begin
   lRoot := TJSONObject.Create;
   try
     lRoot.AddPair('mode', IfThen(fOptions.Apply, 'apply', 'dry-run'));
-    lSummary := TJSONObject.Create;
+    // list counts stay at the top level of "summary" for existing consumers; glyph counts get their own object
+    lSummary := CountsToJson(lTotals.Lists, 'lists', 'otherImageListClasses');
     lRoot.AddPair('summary', lSummary);
     lSummary.AddPair('dfmFiles', TJSONNumber.Create(lTotals.DfmFiles));
     lSummary.AddPair('binaryDfms', TJSONNumber.Create(lTotals.BinaryDfms));
     lSummary.AddPair('fileErrors', TJSONNumber.Create(lTotals.FileErrors));
     lSummary.AddPair('filesChanged', TJSONNumber.Create(lTotals.FilesChanged));
-    lSummary.AddPair('lists', TJSONNumber.Create(lTotals.Lists));
-    lSummary.AddPair('convertible', TJSONNumber.Create(lTotals.Convertible));
-    lSummary.AddPair('converted', TJSONNumber.Create(lTotals.Converted));
-    lSummary.AddPair('skipped', TJSONNumber.Create(lTotals.Skipped));
-    lSummary.AddPair('errors', TJSONNumber.Create(lTotals.ListErrors));
-    lSummary.AddPair('otherImageListClasses', TJSONNumber.Create(lTotals.NotConverted));
-    lSkipObj := TJSONObject.Create;
-    lSummary.AddPair('skipReasons', lSkipObj);
-    for var lReason := Low(TImageListSkipReason) to High(TImageListSkipReason) do
-      lSkipObj.AddPair(ImageListSkipReasonKey(lReason), TJSONNumber.Create(lTotals.SkipCounts[lReason]));
+    lSummary.AddPair('glyphs', CountsToJson(lTotals.Glyphs, 'buttons', 'otherGlyphClasses'));
     lFiles := TJSONArray.Create;
     lRoot.AddPair('files', lFiles);
     for var lResult in fResults do
@@ -3483,6 +4544,7 @@ begin
         lLists.AddElement(lListObj);
         lListObj.AddPair('name', lFinding.ListName);
         lListObj.AddPair('class', lFinding.ListClass);
+        lListObj.AddPair('isGlyph', TJSONBool.Create(lFinding.IsGlyph));
         lListObj.AddPair('owner', lFinding.OwnerName);
         lListObj.AddPair('ownerClass', lFinding.OwnerClass);
         lListObj.AddPair('line', TJSONNumber.Create(lFinding.Line));
@@ -3492,6 +4554,8 @@ begin
         lListObj.AddPair('height', TJSONNumber.Create(lFinding.ImageHeight));
         lListObj.AddPair('colorDepth', lFinding.ColorDepth);
         lListObj.AddPair('maxPixelDiff', TJSONNumber.Create(lFinding.MaxPixelDiff));
+        if lFinding.TargetListName <> '' then
+          lListObj.AddPair('targetList', lFinding.TargetListName);
         if lFinding.CollectionName <> '' then
           lListObj.AddPair('collection', lFinding.CollectionName);
         if lFinding.VerificationPath <> '' then
