@@ -37,6 +37,7 @@ begin
   Writeln('  --allow-unknown-refs   convert lists referenced by unknown/third-party properties (reported)');
   Writeln('  --glyphs               also move TBitBtn/TSpeedButton glyphs into a TVirtualImageList per form');
   Writeln('  --no-imagelists        do not convert TImageList components (use with --glyphs)');
+  Writeln('  --force-glyph <Form.Button>  convert a reviewed button despite code uses (repeatable, ";" separates)');
   Writeln('  --help                 show this help');
   Writeln;
   Writeln('Exit codes: 0 = no errors, 1 = conversion or verification errors, 2 = usage or fatal error.');
@@ -78,7 +79,8 @@ begin
         lOptions.ConvertGlyphs := True
       else if SameText(lArg, '--no-imagelists') then
         lOptions.ConvertImageLists := False
-      else if SameText(lArg, '--report') or SameText(lArg, '--include') or SameText(lArg, '--exclude') then
+      else if SameText(lArg, '--report') or SameText(lArg, '--include') or SameText(lArg, '--exclude') or
+        SameText(lArg, '--force-glyph') then
       begin
         if lIndex = ParamCount then
         begin
@@ -90,6 +92,8 @@ begin
           lReportFile := ExpandFileName(ParamStr(lIndex))
         else if SameText(lArg, '--include') then
           AddMasks(lOptions.IncludeMasks, ParamStr(lIndex))
+        else if SameText(lArg, '--force-glyph') then
+          AddMasks(lOptions.ForceGlyphs, ParamStr(lIndex))
         else
           AddMasks(lOptions.ExcludeMasks, ParamStr(lIndex));
       end else if StartsStr('--', lArg) then

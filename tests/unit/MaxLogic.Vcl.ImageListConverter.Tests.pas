@@ -30,6 +30,8 @@ type
     procedure TearDown;
 
     [Test]
+    procedure ForcedGlyphsOverrideOnlyCodeFindings;
+    [Test]
     procedure AlphaListKeepsAlphaAndRendersWithinRounding;
     [Test]
     procedure MaskedListTurnsMaskIntoAlpha;
@@ -1044,6 +1046,51 @@ begin
     Assert.AreEqual(icsConvertible, lFinding.Status, lFinding.ErrorMessage + lFinding.Details.Text);
     Assert.IsTrue(ContainsText(lFinding.Notes.Text, 'passed to the event handler btnHandlerClick'),
       lFinding.Notes.Text);
+    Assert.IsTrue(ContainsText(lFinding.Notes.Text, 'btnHandler passed to RenderButtonImage'), lFinding.Notes.Text);
+  finally
+    lConverter.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.ForcedGlyphsOverrideOnlyCodeFindings;
+var
+  lOptions: TImageListConverterOptions;
+  lConverter: TImageListConverter;
+  lResult: TImageListFileResult;
+  lFinding: TImageListFinding;
+
+  procedure ExpectForced(const aButton, aNote: string);
+  begin
+    lFinding := FindFindingIn(lResult, aButton);
+    Assert.AreEqual(icsConvertible, lFinding.Status, aButton + ': ' + lFinding.Details.Text);
+    Assert.IsTrue(ContainsText(lFinding.Notes.Text, 'forced: ') and ContainsText(lFinding.Notes.Text, aNote),
+      aButton + ': ' + lFinding.Notes.Text);
+  end;
+
+begin
+  lOptions := TImageListConverterOptions.Default;
+  lOptions.ConvertGlyphs := True;
+  lOptions.ConvertImageLists := False;
+  lOptions.ForceGlyphs := ['GlyphReviewForm.btnQualifiedPass', 'GlyphReviewForm.btnParam',
+    'glyphreviewform.BTNCOPY', 'GlyphReviewForm.btnIndex', 'GlyphSkipForm.btnAction'];
+  lConverter := TImageListConverter.Create(lOptions);
+  try
+    lConverter.AddInput(fWorkDir);
+    lConverter.Execute;
+    lResult := FindFileResult(lConverter, 'GlyphReviewForm.dfm');
+    ExpectForced('btnQualifiedPass', 'passed to UseControl');
+    ExpectForced('btnParam', 'GlyphReviewUser.pas');
+    ExpectForced('btnCopy', 'btnCopy.CopyImage');
+    // only code findings can be overridden
+    lFinding := FindFindingIn(lResult, 'btnIndex');
+    Assert.AreEqual(icsSkipped, lFinding.Status);
+    Assert.IsTrue(isrHasImages in lFinding.SkipReasons);
+    lFinding := FindFindingIn(FindFileResult(lConverter, 'GlyphSkipForm.dfm'), 'btnAction');
+    Assert.AreEqual(icsSkipped, lFinding.Status);
+    Assert.IsTrue(isrActionLinked in lFinding.SkipReasons);
+    // a button that is not listed keeps its skip
+    lFinding := FindFindingIn(lResult, 'btnDescendant');
+    Assert.AreEqual(icsSkipped, lFinding.Status);
   finally
     lConverter.Free;
   end;

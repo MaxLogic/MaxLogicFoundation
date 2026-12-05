@@ -16,7 +16,12 @@ type
   private
     fForms: TList;
     fShowPpi: Integer;
+    fShownForms: TList;
+    fOnShowRan: Boolean;
+    fOnShowRanBeforeShown: Boolean;
     function NewForm(aWidth: Integer = 300): TForm;
+    procedure RecordShown(aForm: TCustomForm);
+    procedure RecordOnShow(Sender: TObject);
     function AddButton(aParent: TForm): TButton;
     procedure RecordShowPpi(Sender: TObject);
     function AddToolBarOnHiddenPage(aForm: TForm; out aImages: TVirtualImageList;
@@ -50,6 +55,8 @@ type
     procedure ToolBarButtonSizeIsScaledOnce;
     [Test]
     procedure EmbeddedToolBarButtonSizeIsScaledOnce;
+    [Test]
+    procedure FormShownFiresForRootAndEmbeddedFormsAfterOnShow;
   end;
 
 implementation
@@ -71,6 +78,7 @@ end;
 procedure TUiScaleManagerTests.Setup;
 begin
   fForms := TList.Create;
+  fShownForms := TList.Create;
   Manager.UseWindowsTextScale := False; // deterministic, independent of the machine setting
   Manager.UserZoom := 100;
   Manager.Enable;
@@ -83,6 +91,8 @@ begin
   for i := fForms.Count - 1 downto 0 do
     TObject(fForms[i]).Free;
   fForms.Free;
+  Manager.OnFormShown := nil;
+  fShownForms.Free;
   Manager.Disable;
   Manager.UserZoom := 100;
 end;
@@ -107,6 +117,44 @@ end;
 procedure TUiScaleManagerTests.RecordShowPpi(Sender: TObject);
 begin
   fShowPpi := (Sender as TForm).PixelsPerInch;
+end;
+
+procedure TUiScaleManagerTests.RecordShown(aForm: TCustomForm);
+begin
+  fShownForms.Add(aForm);
+  fOnShowRanBeforeShown := fOnShowRan;
+end;
+
+procedure TUiScaleManagerTests.RecordOnShow(Sender: TObject);
+begin
+  fOnShowRan := True;
+end;
+
+procedure TUiScaleManagerTests.FormShownFiresForRootAndEmbeddedFormsAfterOnShow;
+var
+  lHost, lChild: TForm;
+begin
+  Manager.OnFormShown := RecordShown;
+  lHost := NewForm(500);
+  lHost.Show;
+  Application.ProcessMessages;
+  Assert.AreEqual(1, fShownForms.Count, 'shown top-level form');
+  Assert.AreEqual(Pointer(lHost), fShownForms[0]);
+
+  lChild := NewForm;
+  lChild.BorderStyle := bsNone;
+  lChild.OnShow := RecordOnShow;
+  lChild.Parent := lHost;
+  fOnShowRan := False;
+  lChild.Show;
+  Application.ProcessMessages;
+  Assert.AreEqual(2, fShownForms.Count, 'shown embedded form');
+  Assert.AreEqual(Pointer(lChild), fShownForms[1]);
+  Assert.IsTrue(fOnShowRanBeforeShown, 'OnShow of the embedded form ran before OnFormShown');
+
+  lChild.Hide;
+  Application.ProcessMessages;
+  Assert.AreEqual(2, fShownForms.Count, 'hiding does not fire');
 end;
 
 procedure TUiScaleManagerTests.FormShownAfterZoomIsZoomedBeforeOnShow;

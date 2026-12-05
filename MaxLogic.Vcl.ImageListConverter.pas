@@ -124,6 +124,10 @@ type
     ConvertImageLists: Boolean;
     /// <summary>Moves TBitBtn/TSpeedButton glyphs into a TVirtualImageList per form (default False).</summary>
     ConvertGlyphs: Boolean;
+    /// <summary>Glyph buttons as '&lt;Form&gt;.&lt;Button&gt;' (DFM root and component names) whose
+    /// passed-in-code and glyph-changed-in-code findings were reviewed: they become notes. Other skip
+    /// reasons still apply.</summary>
+    ForceGlyphs: TArray<string>;
     IncludeMasks: TArray<string>;
     ExcludeMasks: TArray<string>;
     class function Default: TImageListConverterOptions; static;
@@ -400,6 +404,8 @@ type
     fGlyphEndLine: Integer;
     fNumGlyphsLine: Integer;
     fImageIndexes: array [0 .. 3] of Integer;
+    // listed in TImageListConverterOptions.ForceGlyphs
+    fForced: Boolean;
   public
     constructor Create;
     destructor Destroy; override;
@@ -857,6 +863,7 @@ begin
   Result.AllowUnknownRefs := False;
   Result.ConvertImageLists := True;
   Result.ConvertGlyphs := False;
+  Result.ForceGlyphs := nil;
   Result.IncludeMasks := nil;
   Result.ExcludeMasks := nil;
 end;
@@ -2009,6 +2016,7 @@ type
     procedure AnalyseCodeOccurrence(aCandidate: TCandidate; const aOcc: TCodeOccurrence; aOwningUnit: Boolean);
     procedure AnalyseGlyphCandidate(aCandidate: TCandidate);
     procedure AnalyseGlyphOccurrence(aCandidate: TCandidate; const aOcc: TCodeOccurrence);
+    procedure AddGlyphCodeSkip(aCandidate: TCandidate; aReason: TImageListSkipReason; const aDetail: string);
     function GlyphOccurrenceApplies(aCandidate: TCandidate; const aOcc: TCodeOccurrence;
       aOwningUnit: TPasUnitInfo): Boolean;
     function UnitDeclaresDescendant(aUnit: TPasUnitInfo; const aClassName: string): Boolean;
@@ -2361,6 +2369,9 @@ begin
   lCandidate := TCandidate.Create;
   State.fCandidates.Add(lCandidate);
   lCandidate.fIsGlyph := True;
+  for var lForced in fOwner.fOptions.ForceGlyphs do
+    if SameText(Trim(lForced), aDoc.Root.Name + '.' + aObj.Name) then
+      lCandidate.fForced := True;
   lCandidate.fDoc := aDoc;
   lCandidate.fObj := aObj;
   lCandidate.fFinding := lFinding;
@@ -3066,7 +3077,7 @@ begin
     if (lScanUnit = lUnit) or UnitDeclaresDescendant(lScanUnit, aCandidate.fDoc.Root.ObjClassName) then
       for var lAccess in lScanUnit.GlyphAccesses do
         if (lAccess.Receiver = '') or (aCandidate.fDoc.FindObject(lAccess.Receiver) = nil) then
-          lFinding.AddSkip(isrGlyphInCode, Format('%s(%d): %s used on %s, which is not a component of %s', [
+          AddGlyphCodeSkip(aCandidate, isrGlyphInCode, Format('%s(%d): %s used on %s, which is not a component of %s', [
             lScanUnit.FileName, lAccess.Line, lAccess.Member, IfThen(lAccess.Receiver = '', 'an expression',
             lAccess.Receiver), aCandidate.fDoc.Root.Name]));
 end;
@@ -3168,13 +3179,13 @@ begin
   begin
     lMember := lUnit.TokenText(lIndex + 2);
     if ArrayContainsText(cGlyphMembers, lMember) then
-      lFinding.AddSkip(isrGlyphInCode, Format('%s: %s.%s', [lWhere, aCandidate.fObj.Name, lMember]));
+      AddGlyphCodeSkip(aCandidate, isrGlyphInCode, Format('%s: %s.%s', [lWhere, aCandidate.fObj.Name, lMember]));
     Exit;
   end;
 
   if lUnit.IsSymbol(lIndex + 1, ':=') then
   begin
-    lFinding.AddSkip(isrPassedInCode, Format('%s: %s is reassigned', [lWhere, aCandidate.fObj.Name]));
+    AddGlyphCodeSkip(aCandidate, isrPassedInCode, Format('%s: %s is reassigned', [lWhere, aCandidate.fObj.Name]));
     Exit;
   end;
 
@@ -3186,7 +3197,7 @@ begin
     if SameText(lTarget, 'ActiveControl') or SameText(lTarget, 'FocusControl') then
       lFinding.AddNote(Format('%s: %s := %s', [lWhere, lTarget, aCandidate.fObj.Name]))
     else
-      lFinding.AddSkip(isrPassedInCode, Format('%s: %s := %s', [lWhere, IfThen(lTarget = '', '...', lTarget),
+      AddGlyphCodeSkip(aCandidate, isrPassedInCode, Format('%s: %s := %s', [lWhere, IfThen(lTarget = '', '...', lTarget),
         aCandidate.fObj.Name]));
     Exit;
   end;
@@ -3216,15 +3227,31 @@ begin
       lRoutine := lUnit.TokenText(lScan - 1);
     if SameText(lRoutine, 'Assigned') or SameText(lRoutine, 'FreeAndNil') then
       Exit;
+    // THighDpiAdjuster.RenderButtonImage reads Images/ImageIndex and works for converted buttons
+    if SameText(lRoutine, 'RenderButtonImage') then
+    begin
+      lFinding.AddNote(Format('%s: %s passed to RenderButtonImage', [lWhere, aCandidate.fObj.Name]));
+      Exit;
+    end;
     // btnOkClick(btnOk): the VCL passes the button to its event handlers anyway
     if (lRoutine <> '') and IsFormEventHandler(aCandidate, lRoutine) then
     begin
       lFinding.AddNote(Format('%s: %s passed to the event handler %s', [lWhere, aCandidate.fObj.Name, lRoutine]));
       Exit;
     end;
-    lFinding.AddSkip(isrPassedInCode, Format('%s: %s passed to %s', [lWhere, aCandidate.fObj.Name,
+    AddGlyphCodeSkip(aCandidate, isrPassedInCode, Format('%s: %s passed to %s', [lWhere, aCandidate.fObj.Name,
       IfThen(lRoutine = '', 'an expression', lRoutine)]));
   end;
+end;
+
+procedure TConverterAccess.AddGlyphCodeSkip(aCandidate: TCandidate; aReason: TImageListSkipReason;
+  const aDetail: string);
+begin
+  // a reviewed button (--force-glyph): the code use is reported, but does not block the conversion
+  if aCandidate.fForced then
+    aCandidate.fFinding.AddNote('forced: ' + aDetail)
+  else
+    aCandidate.fFinding.AddSkip(aReason, aDetail);
 end;
 
 function TConverterAccess.IsFormEventHandler(aCandidate: TCandidate; const aRoutine: string): Boolean;

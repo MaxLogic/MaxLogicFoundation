@@ -24,6 +24,8 @@ procedure Touch(aForm: TGlyphReviewForm);
 begin
   aForm.btnParam.Glyph.LoadFromFile('other.bmp');
   UseControl(aForm.btnQualifiedPass);
+  // reads what the button shows, also after a conversion
+  THighDpiAdjuster.RenderButtonImage(aForm.btnHandler, nil, 0);
 end;
 
 procedure TouchOther(aOther: TUnrelatedForm);

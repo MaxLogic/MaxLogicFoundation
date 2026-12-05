@@ -29,6 +29,8 @@ unit MaxLogic.Vcl.UiScale;
     reload DPI-dependent images also run for zoom changes. Like the VCL on a
     monitor change, embedded forms get no such event; they can subscribe to
     TChangeScaleMessage (sent with the form as Sender) instead.
+  - OnFormShown fires after a hooked top-level or embedded form became visible,
+    so per-form work also reaches embedded forms, which are never activated.
   - With UseWindowsTextScale, HKCU\Software\Microsoft\Accessibility\
     TextScaleFactor is read at Enable and watched for changes.
 
@@ -59,6 +61,7 @@ const
 
 type
   TUiScaleFormEvent = procedure(aForm: TCustomForm; aOldPpi, aNewPpi: Integer) of object;
+  TUiScaleFormNotifyEvent = procedure(aForm: TCustomForm) of object;
 
   TUiScaleManager = class
   private
@@ -78,6 +81,7 @@ type
     fTextScaleWatcher: TThread;
     fOnScaleChanged: TNotifyEvent;
     fOnFormScaled: TUiScaleFormEvent;
+    fOnFormShown: TUiScaleFormNotifyEvent;
     procedure SetUserZoom(aValue: Integer);
     procedure SetUseWindowsTextScale(aValue: Boolean);
     procedure StartTextScaleWatcher;
@@ -133,6 +137,10 @@ type
     property OnScaleChanged: TNotifyEvent read fOnScaleChanged write fOnScaleChanged;
     { Fired after a top-level or embedded form was scaled by the manager. }
     property OnFormScaled: TUiScaleFormEvent read fOnFormScaled write fOnFormScaled;
+    { Fired each time a hooked top-level or embedded form became visible, after its OnShow and
+      before it is painted. Embedded forms are never activated (Screen.OnActiveFormChange), so this
+      is where per-form work such as converting legacy images can run for them. }
+    property OnFormShown: TUiScaleFormNotifyEvent read fOnFormShown write fOnFormShown;
   end;
 
 implementation
@@ -279,13 +287,17 @@ begin
 end;
 
 procedure TUiScaleRootHook.HookedProc(var aMessage: TMessage);
+var
+  lShown: Boolean;
 begin
+  lShown := False;
   if (fManager <> nil) and not fFormGone then
     case aMessage.Msg of
       CM_SHOWINGCHANGED:
         // FShowing is already updated; OnShow, positioning and ShowWindow follow
         if fForm.Showing then
         begin
+          lShown := True;
           if fForm.Parent = nil then
             fManager.Reconcile(fForm)
           else
@@ -301,6 +313,10 @@ begin
         end;
     end;
   fOldProc(aMessage);
+  // OnShow ran in fOldProc; it may have hidden or freed the form
+  if lShown and (fManager <> nil) and not fFormGone and fForm.Showing
+    and Assigned(fManager.fOnFormShown) then
+    fManager.fOnFormShown(fForm);
 end;
 
 { TUiScaleFormNotifier }
@@ -765,6 +781,10 @@ begin
   if not (aChild is TCustomForm) then
     Exit;
   lChild := TCustomForm(aChild);
+  // a form created inside its host never had a top-level window, so the CBT hook did not see it;
+  // hook it now for ReconcileEmbedded, OnFormShown and forms embedded into it
+  if fEnabled and not (csDestroying in lChild.ComponentState) then
+    HookForm(lChild);
   if not TCustomFormAccess(lChild).Scaled or (lChild.PixelsPerInch = aHost.PixelsPerInch)
     or (csDestroying in lChild.ComponentState) then
     Exit;

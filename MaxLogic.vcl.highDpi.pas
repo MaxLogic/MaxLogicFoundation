@@ -111,6 +111,14 @@ type
     // will adjust all components and controls on a form
     class procedure AdjustForm(AfORM: TCustomForm);
 
+    // Renders the image a TBitBtn or TSpeedButton shows when it is up and enabled into aBitmap
+    // (pf24bit on aBackground), at the button's current scale. Use it instead of reading Glyph:
+    // converting a button empties its Glyph. A button that still has a legacy glyph is converted
+    // first, unless it or one of its parents is marked as non scalable; then its first sub-glyph is
+    // copied unscaled. aBitmap is an independent copy. Returns False and leaves aBitmap empty when the
+    // button shows no image.
+    class function RenderButtonImage(aButton: TControl; aBitmap: TBitmap; aBackground: TColor): boolean;
+
     // this will mark the component and all its children as non scalable by this class
     class procedure MarkAsNonScalable(c: TComponent);
 
@@ -237,6 +245,76 @@ begin
     Singelton.AdjustComponent(AfORM, nil);
     AfORM.Invalidate;
     Singelton.fImageCollection.Change;
+  end;
+end;
+
+class function THighDpiAdjuster.RenderButtonImage(aButton: TControl; aBitmap: TBitmap;
+  aBackground: TColor): boolean;
+
+  procedure ReadButton(out aImages: TCustomImageList; out aIndex: integer; out aGlyph: TBitmap;
+    out aNumGlyphs: integer);
+  begin
+    if aButton is TSpeedButton then
+    begin
+      aImages := TSpeedButton(aButton).Images;
+      aIndex := TSpeedButton(aButton).ImageIndex;
+      aGlyph := TSpeedButton(aButton).Glyph;
+      aNumGlyphs := TSpeedButton(aButton).NumGlyphs;
+    end else begin
+      aImages := TBitBtn(aButton).Images;
+      aIndex := TBitBtn(aButton).ImageIndex;
+      aGlyph := TBitBtn(aButton).Glyph;
+      aNumGlyphs := TBitBtn(aButton).NumGlyphs;
+    end;
+  end;
+
+  function MarkedAsNonScalable: boolean;
+  var
+    lControl: TControl;
+    lMarker: THighDpiMarker;
+  begin
+    lControl := aButton;
+    while lControl <> nil do
+    begin
+      lMarker := GetMarker(lControl);
+      if assigned(lMarker) and (not lMarker.CanScale) then
+        exit(True);
+      lControl := lControl.Parent;
+    end;
+    Result := False;
+  end;
+
+var
+  lImages: TCustomImageList;
+  lIndex, lNumGlyphs, w: integer;
+  lGlyph: TBitmap;
+begin
+  Result := False;
+  aBitmap.SetSize(0, 0);
+  if not ((aButton is TSpeedButton) or (aButton is TBitBtn)) then
+    exit;
+
+  ReadButton(lImages, lIndex, lGlyph, lNumGlyphs);
+  if (lImages = nil) and (not lGlyph.Empty) and (not MarkedAsNonScalable) then
+  begin
+    Singelton.AdjustComponent(aButton, nil);
+    ReadButton(lImages, lIndex, lGlyph, lNumGlyphs);
+  end;
+
+  aBitmap.PixelFormat := pf24bit;
+  if (lImages <> nil) and (lIndex >= 0) and (lIndex < lImages.Count) then
+  begin
+    aBitmap.SetSize(lImages.Width, lImages.Height);
+    aBitmap.Canvas.Brush.Color := aBackground;
+    aBitmap.Canvas.FillRect(Rect(0, 0, aBitmap.Width, aBitmap.Height));
+    lImages.Draw(aBitmap.Canvas, 0, 0, lIndex, True);
+    Result := True;
+  end else if not lGlyph.Empty then
+  begin
+    w := lGlyph.Width div Max(1, lNumGlyphs);
+    aBitmap.SetSize(w, lGlyph.Height);
+    aBitmap.Canvas.CopyRect(Rect(0, 0, w, lGlyph.Height), lGlyph.Canvas, Rect(0, 0, w, lGlyph.Height));
+    Result := True;
   end;
 end;
 
