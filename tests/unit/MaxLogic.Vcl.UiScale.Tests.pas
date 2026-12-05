@@ -42,6 +42,8 @@ type
     procedure FormMaximizedBeforeFirstShowScalesRestoreClientArea;
     [Test]
     procedure ZoomKeepsNormalWindowInsideWorkArea;
+    [Test]
+    procedure ZoomMovesGrownWindowBackInsideWorkArea;
   end;
 
 implementation
@@ -304,6 +306,30 @@ begin
       lForm.Width, lForm.Height, lWorkArea.Width, lWorkArea.Height]));
   Assert.AreEqual(lWorkArea.Width, lForm.Width,
     Format('width limited to the work area (ppi %d, client %d)', [lForm.PixelsPerInch, lForm.ClientWidth]));
+end;
+
+procedure TUiScaleManagerTests.ZoomMovesGrownWindowBackInsideWorkArea;
+var
+  lForm: TForm;
+  lWorkArea: TRect;
+  lExpectedWidth: Integer;
+begin
+  lForm := NewForm;
+  TControlAccess(lForm).ScalingFlags := []; // as after loading a DFM
+  lForm.Show;
+  Application.ProcessMessages;
+  lWorkArea := lForm.Monitor.WorkareaRect;
+  // fully inside, close to the right edge; at 125 % it grows past the edge
+  lForm.SetBounds(lWorkArea.Right - 620, lWorkArea.Top + 30, 600, 400);
+  Application.ProcessMessages;
+  lExpectedWidth := lForm.Width - lForm.ClientWidth + MulDiv(lForm.ClientWidth, 125, 100);
+
+  Manager.UserZoom := 125;
+
+  Assert.IsTrue(lWorkArea.Contains(lForm.BoundsRect),
+    Format('window %d,%d %dx%d inside work area %d..%d', [lForm.Left, lForm.Top,
+      lForm.Width, lForm.Height, lWorkArea.Left, lWorkArea.Right]));
+  Assert.AreEqual(lExpectedWidth, lForm.Width, 'zoomed width kept');
 end;
 
 initialization

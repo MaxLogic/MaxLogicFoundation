@@ -207,11 +207,17 @@ begin
     Result := TSize.Create(0, 0); // falls back to scaling the outer rectangle
 end;
 
+function IsInsideWorkArea(aForm: TCustomForm): Boolean;
+begin
+  Result := Screen.MonitorFromRect(aForm.BoundsRect, mdNearest).WorkareaRect.Contains(aForm.BoundsRect);
+end;
+
 // A real DPI change comes with a rectangle suggested by Windows; a zoom does
 // not. A normal top-level window that the zoom made larger than the work area
-// of its monitor is reduced to it and moved inside; a window that still fits
-// keeps its size and position.
-procedure FitIntoWorkArea(aForm: TCustomForm);
+// of its monitor is reduced to it and moved inside. A window that was inside
+// the work area before the zoom and now extends past its edge is moved back
+// inside. A window that fits and was placed partly outside by the user stays.
+procedure FitIntoWorkArea(aForm: TCustomForm; aWasInside: Boolean);
 var
   lWorkArea, lRect: TRect;
 begin
@@ -220,7 +226,9 @@ begin
     Exit;
   lWorkArea := Screen.MonitorFromRect(aForm.BoundsRect, mdNearest).WorkareaRect;
   lRect := aForm.BoundsRect;
-  if (lRect.Width <= lWorkArea.Width) and (lRect.Height <= lWorkArea.Height) then
+  if lWorkArea.Contains(lRect) then
+    Exit;
+  if not aWasInside and (lRect.Width <= lWorkArea.Width) and (lRect.Height <= lWorkArea.Height) then
     Exit;
   if lRect.Width > lWorkArea.Width then
     lRect.Width := lWorkArea.Width;
@@ -667,6 +675,7 @@ var
   lPlacement: TWindowPlacement;
   lKeepPlacement: Boolean;
   lFrame: TSize;
+  lWasInside: Boolean;
 begin
   lOldPpi := aForm.PixelsPerInch;
   if lOldPpi = aNewPpi then
@@ -687,6 +696,7 @@ begin
     lKeepPlacement := GetWindowPlacement(aForm.Handle, @lPlacement);
     lFrame := FrameSize(aForm);
   end;
+  lWasInside := (aForm.Parent = nil) and IsInsideWorkArea(aForm);
 
   if aNotify and fNotifyAsDpiChange then
     TCustomFormAccess(aForm).DoBeforeMonitorDpiChanged(lOldPpi, aNewPpi);
@@ -715,7 +725,7 @@ begin
     TCustomFormAccess(aForm).DoAfterMonitorDpiChanged(lOldPpi, aNewPpi);
   // after the handlers, which may lower size constraints
   if not lKeepPlacement then
-    FitIntoWorkArea(aForm);
+    FitIntoWorkArea(aForm, lWasInside);
   if Assigned(fOnFormScaled) then
     fOnFormScaled(aForm, lOldPpi, aNewPpi);
 end;
