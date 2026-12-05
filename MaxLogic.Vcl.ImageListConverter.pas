@@ -1850,6 +1850,86 @@ begin
     Dec(Result);
 end;
 
+type
+  TConditionalDirective = record
+    Pos: Integer;
+    Delta: Integer; // +1 opens a conditional block ({$IF...}), -1 closes it ({$ENDIF}, {$IFEND})
+  end;
+
+function FindConditionalDirectives(const aText: string; aFrom, aTo: Integer): TArray<TConditionalDirective>;
+var
+  lList: TList<TConditionalDirective>;
+  lItem: TConditionalDirective;
+  lPos, lStart: Integer;
+  lName, lClose: string;
+begin
+  // conditional compiler directives in aText[aFrom..aTo), skipping strings and // comments
+  lList := TList<TConditionalDirective>.Create;
+  try
+    lPos := aFrom;
+    while lPos < aTo do
+    begin
+      if aText[lPos] = '''' then
+      begin
+        Inc(lPos);
+        while (lPos < aTo) and (aText[lPos] <> '''') do
+          Inc(lPos);
+        Inc(lPos);
+      end else if (aText[lPos] = '/') and (lPos + 1 < aTo) and (aText[lPos + 1] = '/') then
+      begin
+        while (lPos < aTo) and not CharInSet(aText[lPos], [#10, #13]) do
+          Inc(lPos);
+      end else if (aText[lPos] = '{') or ((aText[lPos] = '(') and (lPos + 1 < aTo) and (aText[lPos + 1] = '*')) then
+      begin
+        lStart := lPos;
+        if aText[lPos] = '{' then
+        begin
+          lClose := '}';
+          Inc(lPos);
+        end else begin
+          lClose := '*)';
+          Inc(lPos, 2);
+        end;
+        if (lPos < aTo) and (aText[lPos] = '$') then
+        begin
+          Inc(lPos);
+          lName := '';
+          while (lPos < aTo) and CharInSet(aText[lPos], ['A' .. 'Z', 'a' .. 'z']) do
+          begin
+            lName := lName + aText[lPos];
+            Inc(lPos);
+          end;
+          lItem.Pos := lStart;
+          lItem.Delta := 0;
+          if SameText(lName, 'IF') or SameText(lName, 'IFDEF') or SameText(lName, 'IFNDEF') or
+            SameText(lName, 'IFOPT') then
+            lItem.Delta := 1
+          else if SameText(lName, 'ENDIF') or SameText(lName, 'IFEND') then
+            lItem.Delta := -1;
+          if lItem.Delta <> 0 then
+            lList.Add(lItem);
+        end;
+        lPos := PosEx(lClose, aText, lPos);
+        if lPos = 0 then
+          Break;
+        Inc(lPos, Length(lClose));
+      end else
+        Inc(lPos);
+    end;
+    Result := lList.ToArray;
+  finally
+    lList.Free;
+  end;
+end;
+
+function ConditionalDepthAt(const aDirectives: TArray<TConditionalDirective>; aPos: Integer): Integer;
+begin
+  Result := 0;
+  for var lItem in aDirectives do
+    if lItem.Pos < aPos then
+      Inc(Result, lItem.Delta);
+end;
+
 function FindClassBody(aUnit: TPasUnitInfo; const aClassName: string; out aDetail: string): Integer;
 var
   lTokens: TArray<TPasToken>;
@@ -3654,10 +3734,11 @@ function TConverterAccess.AddUsesEdit(aUnit: TPasUnitInfo; const aText, aLineBre
 var
   lTokens: TArray<TPasToken>;
   lEdit: TTextEdit;
-  lPresent: TStringList;
+  lPresent, lConditional: TStringList;
   lUsesIndex, lEndIndex, lAnchorEnd, lAnchorLineStart, lAnchorLineEnd: Integer;
   lAnchorIndex, lLastVclIndex, lLastUnitEnd, lTokenIndex: Integer;
   lIndent, lMissing, lUnitName, lAnchorLine, lInsert: string;
+  lDirectives: TArray<TConditionalDirective>;
 
   function ReadDottedName(aIndex: Integer; out aEndIndex: Integer): string;
   begin
@@ -3675,9 +3756,12 @@ begin
   Result := False;
   aError := '';
   lTokens := aUnit.Tokens;
+  lConditional := nil;
   lPresent := TStringList.Create;
   try
     lPresent.CaseSensitive := False;
+    lConditional := TStringList.Create;
+    lConditional.CaseSensitive := False;
     // interface uses clause
     lUsesIndex := -1;
     for var i := 0 to High(lTokens) do
@@ -3692,6 +3776,17 @@ begin
       aError := aUnit.FileName + ': interface uses clause not found';
       Exit;
     end;
+    // the tokenizer drops compiler directives: find the conditional blocks of the clause in the text, so that
+    // units inside {$IFDEF}..{$ENDIF} neither count as present nor serve as the insertion point
+    lTokenIndex := lUsesIndex + 1;
+    while (lTokenIndex < Length(lTokens)) and not aUnit.IsSymbol(lTokenIndex, ';') do
+      Inc(lTokenIndex);
+    if lTokenIndex >= Length(lTokens) then
+    begin
+      aError := aUnit.FileName + ': interface uses clause is not terminated';
+      Exit;
+    end;
+    lDirectives := FindConditionalDirectives(aText, lTokens[lUsesIndex].Pos, lTokens[lTokenIndex].Pos);
     lAnchorIndex := -1;
     lLastVclIndex := -1;
     lLastUnitEnd := -1;
@@ -3701,14 +3796,21 @@ begin
       if lTokens[lTokenIndex].Kind = ptkIdent then
       begin
         lUnitName := ReadDottedName(lTokenIndex, lEndIndex);
-        lPresent.Add(lUnitName);
-        if Pos('.', lUnitName) = 0 then
-          lPresent.Add('Vcl.' + lUnitName);
-        if SameText(lUnitName, 'Vcl.ImgList') or SameText(lUnitName, 'ImgList') then
-          lAnchorIndex := lEndIndex;
-        if StartsText('Vcl.', lUnitName) then
-          lLastVclIndex := lEndIndex;
-        lLastUnitEnd := lEndIndex;
+        if ConditionalDepthAt(lDirectives, lTokens[lTokenIndex].Pos) > 0 then
+        begin
+          lConditional.Add(lUnitName);
+          if Pos('.', lUnitName) = 0 then
+            lConditional.Add('Vcl.' + lUnitName);
+        end else begin
+          lPresent.Add(lUnitName);
+          if Pos('.', lUnitName) = 0 then
+            lPresent.Add('Vcl.' + lUnitName);
+          if SameText(lUnitName, 'Vcl.ImgList') or SameText(lUnitName, 'ImgList') then
+            lAnchorIndex := lEndIndex;
+          if StartsText('Vcl.', lUnitName) then
+            lLastVclIndex := lEndIndex;
+          lLastUnitEnd := lEndIndex;
+        end;
         lTokenIndex := lEndIndex + 1;
         if aUnit.IsIdent(lTokenIndex, 'in') then
           Inc(lTokenIndex, 2);
@@ -3717,13 +3819,20 @@ begin
     end;
     if lLastUnitEnd < 0 then
     begin
-      aError := aUnit.FileName + ': interface uses clause is empty';
+      aError := aUnit.FileName + ': interface uses clause has no unit outside compiler conditionals';
       Exit;
     end;
     lMissing := '';
     for var lRequired in cRequiredUnits do
       if lPresent.IndexOf(lRequired) < 0 then
       begin
+        // adding it unconditionally would declare it twice when the condition holds
+        if lConditional.IndexOf(lRequired) >= 0 then
+        begin
+          aError := Format('%s: %s is used only inside a compiler conditional of the interface uses clause',
+            [aUnit.FileName, lRequired]);
+          Exit;
+        end;
         if lMissing <> '' then
           lMissing := lMissing + ', ';
         lMissing := lMissing + lRequired;
@@ -3758,6 +3867,7 @@ begin
 
     Result := True;
   finally
+    lConditional.Free;
     lPresent.Free;
   end;
 end;

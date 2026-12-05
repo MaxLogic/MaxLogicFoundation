@@ -54,7 +54,9 @@ PAS:
 
 - The field type changes to `TVirtualImageList`, and the collection field is added after it.
 - `Vcl.BaseImageCollection`, `Vcl.ImageCollection` and `Vcl.VirtualImageList` are added to the interface
-  `uses` clause when missing.
+  `uses` clause when missing. Units inside compiler conditionals (`{$IFDEF}`..`{$ENDIF}`) do not count and
+  never serve as the insertion point; when a required unit appears only inside a conditional, the file is
+  reported as an error and left unchanged.
 
 Encoding, BOM and line breaks of both files are preserved. With `--apply`, each DFM/PAS pair is written
 all-or-nothing through temporary files; a failure anywhere in a pair leaves both files untouched.

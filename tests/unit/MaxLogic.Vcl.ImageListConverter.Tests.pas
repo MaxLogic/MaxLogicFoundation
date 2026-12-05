@@ -68,6 +68,8 @@ type
     [Test]
     procedure GlyphReferencesOutsideTheFormAreFound;
     [Test]
+    procedure UsesInsideConditionalsAreLeftAlone;
+    [Test]
     procedure ButtonStatesDrawLikeTheOriginal;
     [Test]
     procedure GlyphSkipRulesAreReported;
@@ -974,6 +976,41 @@ begin
   finally
     lConverter.Free;
   end;
+end;
+
+procedure TImageListConverterTests.UsesInsideConditionalsAreLeftAlone;
+const
+  cBlock = '  {$IFDEF USE_BASEFORM}'#13#10'  , Vcl.ExtCtrls'#13#10'  {$ENDIF}'#13#10'  ;';
+var
+  lConverter: TImageListConverter;
+  lFile, lOriginal, lText: string;
+begin
+  lFile := WorkFile('GlyphUsesForm.pas');
+  lOriginal := TFile.ReadAllText(lFile);
+  // a required unit only inside the conditional: adding it again would declare it twice, so the file fails
+  TFile.WriteAllText(lFile, StringReplace(lOriginal, 'Vcl.ExtCtrls', 'Vcl.ImageCollection', []));
+  lConverter := RunGlyphConverter(False);
+  try
+    Assert.AreEqual(ifsError, FindFileResult(lConverter, 'GlyphUsesForm.dfm').Status);
+    Assert.IsTrue(ContainsText(FindFileResult(lConverter, 'GlyphUsesForm.dfm').ErrorMessage,
+      'Vcl.ImageCollection is used only inside a compiler conditional'),
+      FindFileResult(lConverter, 'GlyphUsesForm.dfm').ErrorMessage);
+  finally
+    lConverter.Free;
+  end;
+
+  // the new units go after the last unit outside the conditional, which stays unchanged
+  TFile.WriteAllText(lFile, lOriginal);
+  lConverter := RunGlyphConverter(True);
+  try
+    Assert.AreEqual(ifsWritten, FindFileResult(lConverter, 'GlyphUsesForm.dfm').Status,
+      FindFileResult(lConverter, 'GlyphUsesForm.dfm').ErrorMessage);
+  finally
+    lConverter.Free;
+  end;
+  lText := TFile.ReadAllText(lFile);
+  Assert.IsTrue(ContainsStr(lText, 'Vcl.Forms,'), lText);
+  Assert.IsTrue(ContainsStr(lText, 'Vcl.VirtualImageList'#13#10 + cBlock), lText);
 end;
 
 procedure TImageListConverterTests.GlyphReferencesOutsideTheFormAreFound;
