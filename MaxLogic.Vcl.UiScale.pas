@@ -89,6 +89,8 @@ type
     procedure TextScaleMayHaveChanged;
     procedure HookForm(aForm: TCustomForm);
     procedure FormGone(aForm: TCustomForm);
+    // frees the hook from the message loop: it may still be on the call stack
+    procedure QueueDeadHook(aHook: TObject);
     procedure PurgeDeadHooks;
     procedure WindowCreating(aCreate: PCBTCreateWnd);
     function IsRootForm(aForm: TCustomForm): Boolean;
@@ -546,8 +548,10 @@ begin
   end else
     fTextScale := 100;
 
+  // embedded forms too: they were parented before, so PrepareEmbedded never sees them
   for i := 0 to Screen.CustomFormCount - 1 do
-    if IsRootForm(Screen.CustomForms[i]) then
+    if IsRootForm(Screen.CustomForms[i]) or ((Screen.CustomForms[i].Parent <> nil)
+      and ([csLoading, csDestroying, csDesigning] * Screen.CustomForms[i].ComponentState = [])) then
       HookForm(Screen.CustomForms[i]);
   ReconcileAll;
 end;
@@ -576,8 +580,9 @@ begin
     // When someone subclassed the form after us, our hook must stay in their
     // chain: it only forwards messages from now on and is deliberately never
     // freed (a few bytes per such form, only after Disable).
+    // Disable may run inside the hook (an OnShow handler), so it is freed later.
     if lHook.TryUnhook then
-      lHook.Free;
+      QueueDeadHook(lHook);
   end;
   fHooks.Clear;
   fFontBase.Clear;
@@ -609,9 +614,14 @@ begin
     Exit;
   fHooks.Remove(aForm);
   TUiScaleRootHook(lHook).fFormGone := True;
-  fDeadHooks.Add(lHook);
   // the form is still being destroyed and may still route messages through
   // the hook; free it from the message loop once the destruction is complete
+  QueueDeadHook(lHook);
+end;
+
+procedure TUiScaleManager.QueueDeadHook(aHook: TObject);
+begin
+  fDeadHooks.Add(aHook);
   if not fPurgeQueued then
   begin
     fPurgeQueued := True;

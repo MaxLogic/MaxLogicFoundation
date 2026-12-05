@@ -287,7 +287,7 @@ class function THighDpiAdjuster.RenderButtonImage(aButton: TControl; aBitmap: TB
 var
   lImages: TCustomImageList;
   lIndex, lNumGlyphs, w: integer;
-  lGlyph: TBitmap;
+  lGlyph, lFirst: TBitmap;
 begin
   Result := False;
   aBitmap.SetSize(0, 0);
@@ -311,9 +311,22 @@ begin
     Result := True;
   end else if not lGlyph.Empty then
   begin
+    // the first sub-glyph on aBackground; like the VCL, its bottom-left pixel is the transparent colour
     w := lGlyph.Width div Max(1, lNumGlyphs);
     aBitmap.SetSize(w, lGlyph.Height);
-    aBitmap.Canvas.CopyRect(Rect(0, 0, w, lGlyph.Height), lGlyph.Canvas, Rect(0, 0, w, lGlyph.Height));
+    aBitmap.Canvas.Brush.Color := aBackground;
+    aBitmap.Canvas.FillRect(Rect(0, 0, w, lGlyph.Height));
+    lFirst := TBitmap.Create;
+    try
+      lFirst.PixelFormat := pf24bit;
+      lFirst.SetSize(w, lGlyph.Height);
+      lFirst.Canvas.CopyRect(Rect(0, 0, w, lGlyph.Height), lGlyph.Canvas, Rect(0, 0, w, lGlyph.Height));
+      lFirst.TransparentColor := lFirst.Canvas.Pixels[0, lFirst.Height - 1];
+      lFirst.Transparent := True;
+      aBitmap.Canvas.Draw(0, 0, lFirst);
+    finally
+      lFirst.Free;
+    end;
     Result := True;
   end;
 end;

@@ -22,6 +22,7 @@ type
     function NewForm(aWidth: Integer = 300): TForm;
     procedure RecordShown(aForm: TCustomForm);
     procedure RecordOnShow(Sender: TObject);
+    procedure DisableManagerOnShow(Sender: TObject);
     function AddButton(aParent: TForm): TButton;
     procedure RecordShowPpi(Sender: TObject);
     function AddToolBarOnHiddenPage(aForm: TForm; out aImages: TVirtualImageList;
@@ -57,6 +58,10 @@ type
     procedure EmbeddedToolBarButtonSizeIsScaledOnce;
     [Test]
     procedure FormShownFiresForRootAndEmbeddedFormsAfterOnShow;
+    [Test]
+    procedure FormShownFiresForFormEmbeddedBeforeEnable;
+    [Test]
+    procedure DisableFromOnShowIsSafe;
   end;
 
 implementation
@@ -130,6 +135,12 @@ begin
   fOnShowRan := True;
 end;
 
+procedure TUiScaleManagerTests.DisableManagerOnShow(Sender: TObject);
+begin
+  fOnShowRan := True;
+  Manager.Disable;
+end;
+
 procedure TUiScaleManagerTests.FormShownFiresForRootAndEmbeddedFormsAfterOnShow;
 var
   lHost, lChild: TForm;
@@ -155,6 +166,47 @@ begin
   lChild.Hide;
   Application.ProcessMessages;
   Assert.AreEqual(2, fShownForms.Count, 'hiding does not fire');
+end;
+
+procedure TUiScaleManagerTests.FormShownFiresForFormEmbeddedBeforeEnable;
+var
+  lHost, lChild: TForm;
+begin
+  Manager.Disable;
+  lHost := NewForm(500);
+  lChild := NewForm;
+  lChild.BorderStyle := bsNone;
+  lChild.Parent := lHost;
+  Manager.Enable;
+  Manager.OnFormShown := RecordShown;
+
+  lHost.Show;
+  lChild.Show;
+  Application.ProcessMessages;
+
+  Assert.AreEqual(2, fShownForms.Count, 'root and embedded form');
+  Assert.AreEqual(Pointer(lChild), fShownForms[1], 'a form embedded before Enable is hooked too');
+end;
+
+procedure TUiScaleManagerTests.DisableFromOnShowIsSafe;
+var
+  lForm: TForm;
+begin
+  Manager.OnFormShown := RecordShown;
+  lForm := NewForm;
+  lForm.OnShow := DisableManagerOnShow;
+  fOnShowRan := False;
+
+  // the hook that delivers this show is unhooked inside its own call
+  lForm.Show;
+  Application.ProcessMessages;
+
+  Assert.IsTrue(fOnShowRan);
+  Assert.AreEqual(0, fShownForms.Count, 'no OnFormShown after Disable');
+  lForm.Hide;
+  lForm.Show;
+  Application.ProcessMessages;
+  Assert.AreEqual(0, fShownForms.Count);
 end;
 
 procedure TUiScaleManagerTests.FormShownAfterZoomIsZoomedBeforeOnShow;

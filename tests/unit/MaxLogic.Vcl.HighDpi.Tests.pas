@@ -302,6 +302,9 @@ begin
   Assert.IsFalse(lButton.Glyph.Empty);
   Assert.AreEqual<Integer>(16, lBitmap.Width, 'the unconverted glyph is copied as it is');
   Assert.AreEqual<TColor>(cGlyphColor, ColorToRGB(lBitmap.Canvas.Pixels[8, 8]));
+  Assert.AreEqual<TColor>(cBackground, ColorToRGB(lBitmap.Canvas.Pixels[0, 15]),
+    'the transparent colour of the glyph becomes the requested background');
+  Assert.AreEqual<TColor>(cBackground, ColorToRGB(lBitmap.Canvas.Pixels[15, 0]));
 end;
 
 procedure TRenderButtonImageTests.ButtonWithoutImageRendersNothing;
