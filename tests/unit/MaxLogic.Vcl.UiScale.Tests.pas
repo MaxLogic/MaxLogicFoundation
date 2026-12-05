@@ -7,7 +7,7 @@ interface
 
 uses
   System.Classes,
-  Vcl.Forms, Vcl.StdCtrls,
+  Vcl.ComCtrls, Vcl.Forms, Vcl.StdCtrls, Vcl.VirtualImageList,
   DUnitX.TestFramework;
 
 type
@@ -19,6 +19,8 @@ type
     function NewForm(aWidth: Integer = 300): TForm;
     function AddButton(aParent: TForm): TButton;
     procedure RecordShowPpi(Sender: TObject);
+    function AddToolBarOnHiddenPage(aForm: TForm; out aImages: TVirtualImageList;
+      out aPages: TPageControl): TToolBar;
   public
     [Setup]
     procedure Setup;
@@ -44,6 +46,10 @@ type
     procedure ZoomKeepsNormalWindowInsideWorkArea;
     [Test]
     procedure ZoomMovesGrownWindowBackInsideWorkArea;
+    [Test]
+    procedure ToolBarButtonSizeIsScaledOnce;
+    [Test]
+    procedure EmbeddedToolBarButtonSizeIsScaledOnce;
   end;
 
 implementation
@@ -51,7 +57,7 @@ implementation
 uses
   System.SysUtils, System.Types,
   Winapi.Messages, Winapi.Windows,
-  Vcl.Controls, Vcl.Graphics,
+  Vcl.Controls, Vcl.Graphics, Vcl.ImageCollection,
   MaxLogic.Vcl.UiScale;
 
 type
@@ -330,6 +336,107 @@ begin
     Format('window %d,%d %dx%d inside work area %d..%d', [lForm.Left, lForm.Top,
       lForm.Width, lForm.Height, lWorkArea.Left, lWorkArea.Right]));
   Assert.AreEqual(lExpectedWidth, lForm.Width, 'zoomed width kept');
+end;
+
+// Adds a toolbar with one 24x24 image button (ButtonWidth 31, ButtonHeight 30)
+// on the second, initially hidden page of a page control, as in our editors.
+function TUiScaleManagerTests.AddToolBarOnHiddenPage(aForm: TForm; out aImages: TVirtualImageList;
+  out aPages: TPageControl): TToolBar;
+var
+  lCollection: TImageCollection;
+  lBitmap: TBitmap;
+  lHiddenPage: TTabSheet;
+  lButton: TToolButton;
+begin
+  lCollection := TImageCollection.Create(aForm);
+  lBitmap := TBitmap.Create;
+  try
+    lBitmap.SetSize(24, 24);
+    lBitmap.Canvas.Brush.Color := clRed;
+    lBitmap.Canvas.FillRect(Rect(0, 0, 24, 24));
+    lCollection.Images.Add.SourceImages.Add.Image.Assign(lBitmap);
+  finally
+    lBitmap.Free;
+  end;
+  aImages := TVirtualImageList.Create(aForm);
+  aImages.SetSize(24, 24);
+  aImages.ImageCollection := lCollection;
+  aImages.Add('', 0);
+  aPages := TPageControl.Create(aForm);
+  aPages.Parent := aForm;
+  aPages.SetBounds(0, 0, 580, 150);
+  TTabSheet.Create(aForm).PageControl := aPages;
+  lHiddenPage := TTabSheet.Create(aForm);
+  lHiddenPage.PageControl := aPages;
+  aPages.ActivePageIndex := 0;
+  Result := TToolBar.Create(aForm);
+  Result.Parent := lHiddenPage;
+  Result.Images := aImages;
+  Result.ButtonWidth := 31;
+  Result.ButtonHeight := 30;
+  lButton := TToolButton.Create(aForm);
+  lButton.Parent := Result;
+  lButton.ImageIndex := 0;
+end;
+
+procedure TUiScaleManagerTests.ToolBarButtonSizeIsScaledOnce;
+var
+  lForm: TForm;
+  lImages: TVirtualImageList;
+  lPages: TPageControl;
+  lBar: TToolBar;
+begin
+  // ScaleForPPI scales the form's image lists before its controls. A toolbar
+  // whose button size just fits its images must not read back a size the
+  // common control grew to fit the larger images and scale it once more.
+  Manager.UserZoom := 200;
+  lForm := NewForm(600);
+  lBar := AddToolBarOnHiddenPage(lForm, lImages, lPages);
+
+  lForm.Show;
+  Application.ProcessMessages;
+  lPages.ActivePageIndex := 1;
+  Application.ProcessMessages;
+
+  Assert.AreEqual(MulDiv(24, lForm.PixelsPerInch, 96), lImages.Height, 'image height');
+  Assert.AreEqual(MulDiv(30, lForm.PixelsPerInch, 96), lBar.ButtonHeight, 'button height');
+  Assert.AreEqual(MulDiv(31, lForm.PixelsPerInch, 96), lBar.ButtonWidth, 'button width');
+
+  Manager.UserZoom := 100;
+
+  Assert.AreEqual(MulDiv(30, lForm.PixelsPerInch, 96), lBar.ButtonHeight, 'button height at 100 %');
+  Assert.AreEqual(MulDiv(31, lForm.PixelsPerInch, 96), lBar.ButtonWidth, 'button width at 100 %');
+end;
+
+procedure TUiScaleManagerTests.EmbeddedToolBarButtonSizeIsScaledOnce;
+var
+  lHost, lChild: TForm;
+  lImages: TVirtualImageList;
+  lPages: TPageControl;
+  lBar: TToolBar;
+begin
+  // An editor embedded into the main form is scaled to the host PPI while it
+  // gets its new parent (PrepareEmbedded). Its toolbar buttons must get the
+  // same size as when the zoom changes while the editor is open.
+  Manager.UserZoom := 150;
+  lHost := NewForm(700);
+  lHost.Show;
+  Application.ProcessMessages;
+
+  lChild := NewForm(600);
+  lBar := AddToolBarOnHiddenPage(lChild, lImages, lPages);
+  lChild.BorderStyle := bsNone;
+  lChild.Parent := lHost;
+  lChild.Align := alClient;
+  lChild.Show;
+  Application.ProcessMessages;
+  lPages.ActivePageIndex := 1;
+  Application.ProcessMessages;
+
+  Assert.AreEqual(lHost.PixelsPerInch, lChild.PixelsPerInch, 'embedded form PPI');
+  Assert.AreEqual(MulDiv(24, lChild.PixelsPerInch, 96), lImages.Height, 'image height');
+  Assert.AreEqual(MulDiv(30, lChild.PixelsPerInch, 96), lBar.ButtonHeight, 'button height');
+  Assert.AreEqual(MulDiv(31, lChild.PixelsPerInch, 96), lBar.ButtonWidth, 'button width');
 end;
 
 initialization
