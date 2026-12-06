@@ -126,16 +126,24 @@ What a conversion changes:
 Buttons linked to an `Action` share the image list of the action instead:
 
 - The action must sit in a `TActionList` of the same form whose `Images` is a `TVirtualImageList` of that
-  form (not `AutoFill`) over a `TImageCollection` of that form. Otherwise the button is skipped as
-  `action-linked`; a list that is still a `TImageList` needs a conversion run first.
+  form (not `AutoFill`, not `ImageNameAvailable = False`) over a `TImageCollection` of that form. Otherwise
+  the button is skipped as `action-linked`; a list that is still a `TImageList` needs a conversion run first.
+- Also skipped as `action-linked`: a `TSpeedButton` whose `GroupIndex` differs from the action's (with
+  `Images` set, the VCL gives it the action's `GroupIndex` when it loads), and a button whose action gets an
+  `ImageIndex` or `ImageName` in code (`actSave.ImageIndex := -1`, in any unit): an index outside the list
+  removed the legacy glyph, while the converted button keeps its image. Assignments the tool cannot tie to
+  the action's name (`with`, casts, loops over the actions) are not detected.
 - The button's images are appended to that collection and list, so existing indexes stay. They are named
-  after the action (`actSave`, `actSave_Disabled`); buttons of one action with the same glyph share them,
-  different glyphs get their own (`actSave2`). Glyphs of the same action in other sizes become further
-  sources of the same item. An image whose PNG data equals an image the list already holds, or one added
-  before, reuses that item; this covers identical states of a strip and glyphs that an earlier run exported.
-- A button whose glyph size differs from the list uses a new `TVirtualImageList` of its size over the same
+  after the action (`actSave`, `actSave_Disabled`); buttons of one action with the same glyph (same size and
+  sub-glyphs) share them, other glyphs get their own (`actSave2`), also glyphs of other sizes: an item with
+  sources of different sizes shows its larger source when scaled, and nothing proves that both are the same
+  picture. An image whose PNG data equals an enabled image the list already holds, or one added before,
+  reuses that item; this covers identical states of a strip and glyphs that an earlier run exported.
+- Action lists whose lists share one collection share its new items; the collection gets them once.
+- A button whose glyph size differs from the list uses a `TVirtualImageList` of its size over the same
   collection with the same items, named after the list plus the size (`ActionImages24`), so an image name or
-  index means the same picture in both lists.
+  index means the same picture in both lists. A later run reuses such a list and appends the new items to it,
+  too.
 - The button gets `Images`, `ImageIndex` and `ImageName` of its own glyph; a stored copy of the action's
   `ImageIndex`/`ImageName` is replaced. The action, and menu items or other controls linked to it, stay
   unchanged.

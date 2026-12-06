@@ -16,6 +16,8 @@ type
     btnToggleHide: TSpeedButton;
     btnStrip: TBitBtn;
     btnRepeat: TSpeedButton;
+    btnGrouped: TSpeedButton;
+    btnOther: TBitBtn;
     ActImagesCollection: TImageCollection;
     ActImages: TVirtualImageList;
     ActionList1: TActionList;
@@ -24,6 +26,10 @@ type
     actSized: TAction;
     actToggle: TAction;
     actStrip: TAction;
+    actGroup: TAction;
+    ActImages2: TVirtualImageList;
+    ActionList2: TActionList;
+    actOther: TAction;
     PopupMenu1: TPopupMenu;
     mnuNew: TMenuItem;
   end;

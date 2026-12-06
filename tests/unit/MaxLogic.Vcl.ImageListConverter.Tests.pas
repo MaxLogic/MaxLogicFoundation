@@ -87,6 +87,10 @@ type
     procedure ActionButtonsDrawLikeTheOriginal;
     [Test]
     procedure ButtonImageNameResolvesInTheActionList;
+    [Test]
+    procedure ActionListWithoutImageNamesIsSkipped;
+    [Test]
+    procedure ActionImageSetInCodeIsSkipped;
   end;
 
 implementation
@@ -1216,6 +1220,8 @@ const
   cActionPurple = TColor($A02896);
   cActionTeal = TColor($788C14);
   cActionMaroon = TColor($3C1478);
+  cActionPink = TColor($A050E6);
+  cActionLime = TColor($28DC8C);
 
 function CountColorNear(aBitmap: TBitmap; aColor: TColor): Integer;
 var
@@ -1250,11 +1256,18 @@ begin
 end;
 
 procedure ChangeActionImages(aForm: TForm);
+var
+  lAction: TCustomAction;
 begin
-  // code that gives every action an image of its list: a button with its own glyph keeps showing that glyph
+  // code that gives every action an image of its list: a button with its own glyph keeps showing that glyph. An
+  // index outside the list removed the glyph; the converter skips buttons whose action gets an index in code.
   for var i := 0 to aForm.ComponentCount - 1 do
     if aForm.Components[i] is TCustomAction then
-      TCustomAction(aForm.Components[i]).ImageIndex := 0;
+    begin
+      lAction := TCustomAction(aForm.Components[i]);
+      if (lAction.ActionList.Images <> nil) and (lAction.ActionList.Images.Count > 0) then
+        lAction.ImageIndex := 0;
+    end;
 end;
 
 procedure TImageListConverterTests.ActionButtonsShareTheActionImageList;
@@ -1262,8 +1275,9 @@ var
   lConverter: TImageListConverter;
   lResult: TImageListFileResult;
   lFinding: TImageListFinding;
-  lBefore, lText: string;
+  lBefore, lText, lBlock, lBlocks: string;
   lCollection: TImageCollection;
+  lBitmap: TBitmap;
 begin
   lBefore := TFile.ReadAllText(WorkFile('GlyphActionForm.dfm'));
   lConverter := RunGlyphConverter(True);
@@ -1271,14 +1285,20 @@ begin
     lResult := FindFileResult(lConverter, 'GlyphActionForm.dfm');
     Assert.AreEqual(ifsWritten, lResult.Status, lResult.ErrorMessage);
     for var lName in TArray<string>.Create('btnExisting', 'btnNew', 'btnSized16', 'btnSized24', 'btnToggleShow',
-      'btnToggleHide', 'btnStrip', 'btnRepeat') do
+      'btnToggleHide', 'btnStrip', 'btnRepeat', 'btnOther') do
     begin
       lFinding := FindFindingIn(lResult, lName);
       Assert.AreEqual(icsConverted, lFinding.Status, lName + ': ' + lFinding.ErrorMessage + lFinding.Details.Text);
       Assert.IsTrue((lFinding.MaxPixelDiff >= 0) and (lFinding.MaxPixelDiff <= 1), lName);
     end;
+    // with Images set, the VCL would give the speed button the action's GroupIndex
+    lFinding := FindFindingIn(lResult, 'btnGrouped');
+    Assert.AreNotEqual(icsConverted, lFinding.Status);
+    Assert.IsTrue(isrActionLinked in lFinding.SkipReasons);
+    Assert.IsTrue(ContainsText(lFinding.Details.Text, 'GroupIndex 7'), lFinding.Details.Text);
     Assert.AreEqual('ActImages', FindFindingIn(lResult, 'btnSized16').TargetListName);
     Assert.AreEqual('ActImages24', FindFindingIn(lResult, 'btnSized24').TargetListName);
+    Assert.AreEqual('ActImages2', FindFindingIn(lResult, 'btnOther').TargetListName);
     lFinding := FindFindingIn(lResult, 'btnExisting');
     Assert.IsTrue(ContainsText(lFinding.Notes.Text, 'actExisting has its own image'), lFinding.Notes.Text);
   finally
@@ -1288,7 +1308,9 @@ begin
   lText := TFile.ReadAllText(WorkFile('GlyphActionForm.dfm'));
   // the actions and the menu item linked to one stay as they were
   Assert.AreEqual(ExtractObjectBlock(lBefore, 'ActionList1'), ExtractObjectBlock(lText, 'ActionList1'));
+  Assert.AreEqual(ExtractObjectBlock(lBefore, 'ActionList2'), ExtractObjectBlock(lText, 'ActionList2'));
   Assert.AreEqual(ExtractObjectBlock(lBefore, 'PopupMenu1'), ExtractObjectBlock(lText, 'PopupMenu1'));
+  Assert.AreEqual(ExtractObjectBlock(lBefore, 'btnGrouped'), ExtractObjectBlock(lText, 'btnGrouped'));
   // each button uses its own glyph, appended to the action list's images (or the list of its size over the same
   // collection); buttons of one action with the same glyph share it, different glyphs get their own items
   Assert.IsTrue(ContainsStr(ExtractObjectBlock(lText, 'btnExisting'),
@@ -1299,65 +1321,118 @@ begin
   Assert.IsTrue(ContainsStr(ExtractObjectBlock(lText, 'btnNew'),
     '    Images = ActImages'#13#10'    ImageIndex = 3'#13#10'    ImageName = ''actNew'''#13#10'  end'),
     ExtractObjectBlock(lText, 'btnNew'));
+  // glyphs of other sizes get items of their own: a larger source would replace a smaller picture when scaled
   Assert.IsTrue(ContainsStr(ExtractObjectBlock(lText, 'btnSized16'),
     '    Images = ActImages'#13#10'    ImageIndex = 4'#13#10'    ImageName = ''actSized'''#13#10));
   Assert.IsTrue(ContainsStr(ExtractObjectBlock(lText, 'btnSized24'),
-    '    Images = ActImages24'#13#10'    ImageIndex = 4'#13#10'    ImageName = ''actSized'''#13#10));
+    '    Images = ActImages24'#13#10'    ImageIndex = 5'#13#10'    ImageName = ''actSized2'''#13#10));
   Assert.IsTrue(ContainsStr(ExtractObjectBlock(lText, 'btnToggleShow'),
-    '    ImageIndex = 5'#13#10'    ImageName = ''actToggle'''#13#10), ExtractObjectBlock(lText, 'btnToggleShow'));
+    '    ImageIndex = 6'#13#10'    ImageName = ''actToggle'''#13#10), ExtractObjectBlock(lText, 'btnToggleShow'));
   Assert.IsTrue(ContainsStr(ExtractObjectBlock(lText, 'btnToggleHide'),
-    '    ImageIndex = 6'#13#10'    ImageName = ''actToggle2'''#13#10), ExtractObjectBlock(lText, 'btnToggleHide'));
-  Assert.IsTrue(ContainsStr(ExtractObjectBlock(lText, 'btnStrip'), '    ImageIndex = 7'#13#10 +
-    '    ImageName = ''actStrip'''#13#10'    DisabledImageIndex = 8'#13#10'  end'), ExtractObjectBlock(lText, 'btnStrip'));
+    '    ImageIndex = 7'#13#10'    ImageName = ''actToggle2'''#13#10), ExtractObjectBlock(lText, 'btnToggleHide'));
+  Assert.IsTrue(ContainsStr(ExtractObjectBlock(lText, 'btnStrip'), '    ImageIndex = 8'#13#10 +
+    '    ImageName = ''actStrip'''#13#10'    DisabledImageIndex = 9'#13#10'  end'), ExtractObjectBlock(lText, 'btnStrip'));
   Assert.IsFalse(ContainsText(ExtractObjectBlock(lText, 'btnStrip'), 'NumGlyphs'));
   // identical images are stored once: both states of btnRepeat equal the glyph of btnNew
   Assert.IsTrue(ContainsStr(ExtractObjectBlock(lText, 'btnRepeat'), '    ImageIndex = 3'#13#10 +
     '    ImageName = ''actNew'''#13#10'    DisabledImageIndex = 3'#13#10'  end'), ExtractObjectBlock(lText, 'btnRepeat'));
+  // the second action list's images share the collection: its item follows the items of the first list
+  Assert.IsTrue(ContainsStr(ExtractObjectBlock(lText, 'btnOther'),
+    '    Images = ActImages2'#13#10'    ImageIndex = 0'#13#10'    ImageName = ''actOther'''#13#10),
+    ExtractObjectBlock(lText, 'btnOther'));
+  Assert.IsTrue(ContainsStr(ExtractObjectBlock(lText, 'ActImages2'),
+    '        CollectionIndex = 10'#13#10'        CollectionName = ''actOther'''#13#10), ExtractObjectBlock(lText,
+    'ActImages2'));
   Assert.IsTrue(ContainsStr(ExtractObjectBlock(lText, 'ActImages24'), '    Width = 24'#13#10'    Height = 24'#13#10));
-  Assert.AreEqual(9, CountSubstrings(ExtractObjectBlock(lText, 'ActImages'), 'CollectionIndex'));
-  Assert.AreEqual(9, CountSubstrings(ExtractObjectBlock(lText, 'ActImages24'), 'CollectionIndex'));
+  Assert.AreEqual(10, CountSubstrings(ExtractObjectBlock(lText, 'ActImages'), 'CollectionIndex'));
+  Assert.AreEqual(10, CountSubstrings(ExtractObjectBlock(lText, 'ActImages24'), 'CollectionIndex'));
+  Assert.AreEqual(1, CountSubstrings(ExtractObjectBlock(lText, 'ActImages2'), 'CollectionIndex'));
 
   lCollection := LoadCollectionFromBlock(ExtractObjectBlock(lText, 'ActImagesCollection'));
   try
-    Assert.AreEqual(9, lCollection.Count);
-    for var i := 0 to 8 do
+    Assert.AreEqual(11, lCollection.Count);
+    for var i := 0 to 10 do
+    begin
       Assert.AreEqual(TArray<string>.Create('ActImages\000', 'ActImages\001', 'actExisting', 'actNew', 'actSized',
-        'actToggle', 'actToggle2', 'actStrip', 'actStrip_Disabled')[i], lCollection.Images[i].Name);
-    Assert.AreEqual(2, lCollection.Images[4].SourceImages.Count, 'one source per glyph size');
+        'actSized2', 'actToggle', 'actToggle2', 'actStrip', 'actStrip_Disabled', 'actOther')[i],
+        lCollection.Images[i].Name);
+      Assert.AreEqual(1, lCollection.Images[i].SourceImages.Count, 'one source per item');
+    end;
   finally
     lCollection.Free;
   end;
   Assert.IsTrue(ContainsStr(TFile.ReadAllText(WorkFile('GlyphActionForm.pas')),
     '  TGlyphActionForm = class(TForm)'#13#10'    ActImages24: TVirtualImageList;'#13#10'    btnExisting:'));
 
-  // a later run reuses an image the list already holds: btnNew with its glyph again
-  TFile.WriteAllText(WorkFile('GlyphActionForm.dfm'), StringReplace(lText, ExtractObjectBlock(lText, 'btnNew'),
-    ExtractObjectBlock(lBefore, 'btnNew'), []));
+  // A later run: btnNew has its glyph again, btnGrouped no longer has a GroupIndex, and the list's entry of the
+  // image of btnNew is disabled, with an enabled entry of the same item after it. A disabled entry is never reused,
+  // and new items go into the list of the other size the first run made, too.
+  lText := StringReplace(lText, ExtractObjectBlock(lText, 'btnNew'), ExtractObjectBlock(lBefore, 'btnNew'), []);
+  lText := StringReplace(lText, '    GroupIndex = 7'#13#10, '', []);
+  for var lList in TArray<string>.Create('ActImages', 'ActImages24') do
+  begin
+    lBlock := ExtractObjectBlock(lText, lList);
+    lText := StringReplace(lText, lBlock, StringReplace(StringReplace(lBlock,
+      '        Name = ''actNew'''#13#10'      end'#13#10,
+      '        Name = ''actNew'''#13#10'        Disabled = True'#13#10'      end'#13#10, []),
+      '      end>'#13#10, '      end'#13#10'      item'#13#10'        CollectionIndex = 3'#13#10 +
+      '        CollectionName = ''actNew'''#13#10'        Name = ''actNewEnabled'''#13#10'      end>'#13#10, []), []);
+  end;
+  TFile.WriteAllText(WorkFile('GlyphActionForm.dfm'), lText);
   lConverter := RunGlyphConverter(True);
   try
-    lFinding := FindFindingIn(FindFileResult(lConverter, 'GlyphActionForm.dfm'), 'btnNew');
-    Assert.AreEqual(icsConverted, lFinding.Status, lFinding.ErrorMessage + lFinding.Details.Text);
+    lResult := FindFileResult(lConverter, 'GlyphActionForm.dfm');
+    Assert.AreEqual(ifsWritten, lResult.Status, lResult.ErrorMessage);
+    for var lName in TArray<string>.Create('btnNew', 'btnGrouped') do
+    begin
+      lFinding := FindFindingIn(lResult, lName);
+      Assert.AreEqual(icsConverted, lFinding.Status, lName + ': ' + lFinding.ErrorMessage + lFinding.Details.Text);
+    end;
   finally
     lConverter.Free;
   end;
   lText := TFile.ReadAllText(WorkFile('GlyphActionForm.dfm'));
   Assert.IsTrue(ContainsStr(ExtractObjectBlock(lText, 'btnNew'),
-    '    Images = ActImages'#13#10'    ImageIndex = 3'#13#10'    ImageName = ''actNew'''#13#10'  end'),
+    '    Images = ActImages'#13#10'    ImageIndex = 10'#13#10'    ImageName = ''actNewEnabled'''#13#10'  end'),
     ExtractObjectBlock(lText, 'btnNew'));
-  Assert.AreEqual(9, CountSubstrings(ExtractObjectBlock(lText, 'ActImages'), 'CollectionIndex'));
-  // nine images, actSized with two sources
-  Assert.AreEqual(10, CountSubstrings(ExtractObjectBlock(lText, 'ActImagesCollection'), 'Image.Data'));
+  Assert.IsTrue(ContainsStr(ExtractObjectBlock(lText, 'btnGrouped'),
+    '    Images = ActImages'#13#10'    ImageIndex = 11'#13#10'    ImageName = ''actGroup'''#13#10),
+    ExtractObjectBlock(lText, 'btnGrouped'));
+  for var lList in TArray<string>.Create('ActImages', 'ActImages24') do
+  begin
+    Assert.AreEqual(12, CountSubstrings(ExtractObjectBlock(lText, lList), 'CollectionIndex'), lList);
+    Assert.IsTrue(ContainsStr(ExtractObjectBlock(lText, lList), '        CollectionIndex = 11'#13#10 +
+      '        CollectionName = ''actGroup'''#13#10), lList);
+  end;
+  // twelve images, one source each; the existing list of the other size gets no second field
+  Assert.AreEqual(12, CountSubstrings(ExtractObjectBlock(lText, 'ActImagesCollection'), 'Image.Data'));
+  Assert.AreEqual(3, CountSubstrings(TFile.ReadAllText(WorkFile('GlyphActionForm.pas')), ': TVirtualImageList;'),
+    'ActImages, ActImages2 and ActImages24');
+  // the new item resolves by name in the list of the other size
+  lBlocks := ExtractObjectBlock(lText, 'ActImagesCollection') + ExtractObjectBlock(lText, 'ActImages') +
+    ExtractObjectBlock(lText, 'ActImages24') + ExtractObjectBlock(lText, 'ActionList1') +
+    ExtractObjectBlock(lText, 'btnSized24');
+  lBitmap := RenderButton(lBlocks, 'btnSized24', True, rsNormal,
+    procedure(aForm: TForm)
+    begin
+      (aForm.FindComponent('btnSized24') as TBitBtn).ImageName := 'actGroup';
+    end);
+  try
+    Assert.IsTrue(CountColorNear(lBitmap, cActionPink) > 0, 'btnSized24 shows the image actGroup at 24x24');
+  finally
+    lBitmap.Free;
+  end;
 end;
 
 procedure TImageListConverterTests.ActionButtonsDrawLikeTheOriginal;
 const
-  cButtons: array [0 .. 7] of string = ('btnExisting', 'btnNew', 'btnSized16', 'btnSized24', 'btnToggleShow',
-    'btnToggleHide', 'btnStrip', 'btnRepeat');
-  cColors: array [0 .. 7] of TColor = (cActionYellow, cActionBlue, cActionOrange, cActionOrange, cActionCyan,
-    cActionPurple, cActionTeal, cActionBlue);
+  cButtons: array [0 .. 8] of string = ('btnExisting', 'btnNew', 'btnSized16', 'btnSized24', 'btnToggleShow',
+    'btnToggleHide', 'btnStrip', 'btnRepeat', 'btnOther');
+  cColors: array [0 .. 8] of TColor = (cActionYellow, cActionBlue, cActionOrange, cActionOrange, cActionCyan,
+    cActionPurple, cActionTeal, cActionBlue, cActionLime);
   // the disabled image of a strip: its second sub-glyph
-  cDisabledColors: array [0 .. 7] of TColor = (clNone, clNone, clNone, clNone, clNone, clNone, cActionMaroon,
-    cActionBlue);
+  cDisabledColors: array [0 .. 8] of TColor = (clNone, clNone, clNone, clNone, clNone, clNone, cActionMaroon,
+    cActionBlue, clNone);
 var
   lConverter: TImageListConverter;
   lBefore, lAfter, lOldBlocks, lNewBlocks: string;
@@ -1373,9 +1448,11 @@ begin
     lConverter.Free;
   end;
   lOldBlocks := ExtractObjectBlock(lBefore, 'ActImagesCollection') + ExtractObjectBlock(lBefore, 'ActImages') +
-    ExtractObjectBlock(lBefore, 'ActionList1');
+    ExtractObjectBlock(lBefore, 'ActImages2') + ExtractObjectBlock(lBefore, 'ActionList1') +
+    ExtractObjectBlock(lBefore, 'ActionList2');
   lNewBlocks := ExtractObjectBlock(lAfter, 'ActImagesCollection') + ExtractObjectBlock(lAfter, 'ActImages') +
-    ExtractObjectBlock(lAfter, 'ActImages24') + ExtractObjectBlock(lAfter, 'ActionList1');
+    ExtractObjectBlock(lAfter, 'ActImages24') + ExtractObjectBlock(lAfter, 'ActImages2') +
+    ExtractObjectBlock(lAfter, 'ActionList1') + ExtractObjectBlock(lAfter, 'ActionList2');
   for var i := 0 to High(cButtons) do
     for var lState in [0, 1] do
       for var lChangeImages in [False, True] do
@@ -1447,6 +1524,66 @@ begin
     Assert.AreEqual(0, CountColorNear(lBitmap, cActionOrange), 'btnSized24 no longer shows its own image');
   finally
     lBitmap.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.ActionListWithoutImageNamesIsSkipped;
+var
+  lConverter: TImageListConverter;
+  lResult: TImageListFileResult;
+  lFinding: TImageListFinding;
+  lText: string;
+begin
+  // a button looks its image up by name only when the list allows it; the second action list's list still does
+  lText := TFile.ReadAllText(WorkFile('GlyphActionForm.dfm'));
+  lText := StringReplace(lText, '    ImageCollection = ActImagesCollection'#13#10'    Left = 200'#13#10,
+    '    ImageCollection = ActImagesCollection'#13#10'    ImageNameAvailable = False'#13#10'    Left = 200'#13#10, []);
+  Assert.IsTrue(ContainsStr(lText, 'ImageNameAvailable = False'));
+  TFile.WriteAllText(WorkFile('GlyphActionForm.dfm'), lText);
+  lConverter := RunGlyphConverter(False);
+  try
+    lResult := FindFileResult(lConverter, 'GlyphActionForm.dfm');
+    for var lName in TArray<string>.Create('btnExisting', 'btnNew', 'btnSized16', 'btnSized24', 'btnStrip') do
+    begin
+      lFinding := FindFindingIn(lResult, lName);
+      Assert.AreNotEqual(icsConvertible, lFinding.Status, lName);
+      Assert.AreNotEqual(icsConverted, lFinding.Status, lName);
+      Assert.IsTrue(isrActionLinked in lFinding.SkipReasons, lName);
+      Assert.IsTrue(ContainsText(lFinding.Details.Text, 'ImageNameAvailable = False'), lFinding.Details.Text);
+    end;
+    lFinding := FindFindingIn(lResult, 'btnOther');
+    Assert.IsTrue(lFinding.Status in [icsConvertible, icsConverted], lFinding.ErrorMessage + lFinding.Details.Text);
+  finally
+    lConverter.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.ActionImageSetInCodeIsSkipped;
+var
+  lConverter: TImageListConverter;
+  lResult: TImageListFileResult;
+  lFinding: TImageListFinding;
+  lText: string;
+begin
+  // code that hides the image of actNew: its glyph buttons lost the glyph, converted ones would keep the image
+  lText := TFile.ReadAllText(WorkFile('GlyphActionForm.pas'));
+  lText := StringReplace(lText, '{$R *.dfm}'#13#10, '{$R *.dfm}'#13#10#13#10'procedure HideNewImage(aForm: ' +
+    'TGlyphActionForm);'#13#10'begin'#13#10'  aForm.actNew.ImageIndex := -1;'#13#10'end;'#13#10, []);
+  Assert.IsTrue(ContainsStr(lText, 'actNew.ImageIndex := -1'));
+  TFile.WriteAllText(WorkFile('GlyphActionForm.pas'), lText);
+  lConverter := RunGlyphConverter(False);
+  try
+    lResult := FindFileResult(lConverter, 'GlyphActionForm.dfm');
+    for var lName in TArray<string>.Create('btnNew', 'btnRepeat') do
+    begin
+      lFinding := FindFindingIn(lResult, lName);
+      Assert.IsTrue(isrActionLinked in lFinding.SkipReasons, lName);
+      Assert.IsTrue(ContainsText(lFinding.Details.Text, 'sets actNew.ImageIndex in code'), lFinding.Details.Text);
+    end;
+    lFinding := FindFindingIn(lResult, 'btnSized16');
+    Assert.IsTrue(lFinding.Status in [icsConvertible, icsConverted], lFinding.ErrorMessage + lFinding.Details.Text);
+  finally
+    lConverter.Free;
   end;
 end;
 

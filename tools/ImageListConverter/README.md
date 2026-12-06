@@ -92,8 +92,9 @@ not count that call as a blocking code use. Render again after a DPI change (`Sc
 ## Not handled (yet)
 
 - Buttons linked to an `Action` whose action list has no `TVirtualImageList` over a `TImageCollection` on
-  the same form (action lists without `Images`, actions of another form or data module), buttons that
-  already have `Images` or a `Kind`, and classes other than `TBitBtn`/`TSpeedButton`.
+  the same form (action lists without `Images`, actions of another form or data module), action-linked
+  speed buttons whose `GroupIndex` differs from the action's, buttons whose action gets an image in code,
+  buttons that already have `Images` or a `Kind`, and classes other than `TBitBtn`/`TSpeedButton`.
 - `TImage` pictures.
 - Binary DFMs and lists inherited through visual form inheritance.
 

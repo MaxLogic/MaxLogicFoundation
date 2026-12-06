@@ -354,6 +354,7 @@ type
     fTokens: TArray<TPasToken>;
     fImageListVars: TDictionary<string, Integer>;
     fGlyphAccesses: TList<TGlyphAccess>;
+    fImageWrites: TList<TGlyphAccess>;
     fClasses: TStringList;
     fDecls: TDictionary<string, string>;
     fDeclSets: TDictionary<string, string>;
@@ -373,6 +374,8 @@ type
     property ImageListVars: TDictionary<string, Integer> read fImageListVars;
     /// <summary>Glyph/NumGlyphs member uses, kept even when the tokens are released.</summary>
     property GlyphAccesses: TList<TGlyphAccess> read fGlyphAccesses;
+    /// <summary>Assignments to ImageIndex/ImageName of a named receiver (Name.ImageIndex := ...).</summary>
+    property ImageWrites: TList<TGlyphAccess> read fImageWrites;
     /// <summary>Classes declared with an ancestor ("TName = class(TAncestor"), lower case, kept even when the
     /// tokens are released.</summary>
     property DeclaredClasses: TStringList read fClasses;
@@ -479,15 +482,34 @@ type
     Name: string;
   end;
 
+  // an item appended to a TVirtualImageList
+  TListEntry = record
+    CollectionIndex: Integer;
+    Name: string;
+  end;
+
+  // the items appended to one TImageCollection, shared by every action list over it
+  TCollectionAppend = class
+  public
+    Root: TConverterRoot;
+    NewRoot: TConverterRoot;
+    Items: TImageCollection;
+    OldCount: Integer;
+    destructor Destroy; override;
+  end;
+
   // the action-linked buttons whose actions share one action list's TVirtualImageList
   TActionImageGroup = class
   public
     Images: TDfmObjectInfo;
     Collection: TDfmObjectInfo;
     Members: TList<TCandidate>;
-    // lists of the other glyph sizes over the same collection, with the same items: name -> size
+    // new lists of the other glyph sizes over the same collection, with the same items: name -> size
     TwinNames: TStringList;
     TwinSizes: TList<TPoint>;
+    // such lists an earlier run created; they get the new items too
+    ExistingTwins: TList<TDfmObjectInfo>;
+    ExistingTwinSizes: TList<TPoint>;
     OldItemCount: Integer;
     OldListCount: Integer;
     ListWidth: Integer;
@@ -1367,6 +1389,7 @@ begin
   fFileName := aFileName;
   fImageListVars := TDictionary<string, Integer>.Create;
   fGlyphAccesses := TList<TGlyphAccess>.Create;
+  fImageWrites := TList<TGlyphAccess>.Create;
   fClasses := TStringList.Create;
   fClasses.Duplicates := dupIgnore;
   fClasses.Sorted := True;
@@ -1374,6 +1397,7 @@ end;
 
 destructor TPasUnitInfo.Destroy;
 begin
+  fImageWrites.Free;
   fGlyphAccesses.Free;
   fClasses.Free;
   fDeclSets.Free;
@@ -1503,13 +1527,24 @@ begin
   Members := TList<TCandidate>.Create;
   TwinNames := TStringList.Create;
   TwinSizes := TList<TPoint>.Create;
+  ExistingTwins := TList<TDfmObjectInfo>.Create;
+  ExistingTwinSizes := TList<TPoint>.Create;
 end;
 
 destructor TActionImageGroup.Destroy;
 begin
+  ExistingTwinSizes.Free;
+  ExistingTwins.Free;
   TwinSizes.Free;
   TwinNames.Free;
   Members.Free;
+  inherited;
+end;
+
+destructor TCollectionAppend.Destroy;
+begin
+  NewRoot.Free;
+  Root.Free;
   inherited;
 end;
 
@@ -2674,6 +2709,18 @@ begin
         aUnit.fGlyphAccesses.Add(lAccess);
       end;
 
+      // Name.ImageIndex/ImageName := ...: on an action, it decides whether its glyph buttons can share its list
+      if (SameText(lTokens[i].Text, 'ImageIndex') or SameText(lTokens[i].Text, 'ImageName')) and
+        aUnit.IsSymbol(i + 1, ':=') and aUnit.IsSymbol(i - 1, '.') and (i >= 2) and
+        (lTokens[i - 2].Kind = ptkIdent) then
+      begin
+        lAccess := Default(TGlyphAccess);
+        lAccess.Member := lTokens[i].Text;
+        lAccess.Line := lTokens[i].Line;
+        lAccess.Receiver := LowerCase(lTokens[i - 2].Text);
+        aUnit.fImageWrites.Add(lAccess);
+      end;
+
       // occurrences of candidate list and button names
       lKey := LowerCase(lTokens[i].Text);
       if State.fCandidatesByName.ContainsKey(lKey) then
@@ -3261,6 +3308,23 @@ begin
       lList.Name, lImages.ObjClassName])));
   if SameText(OwnPropertyValue(lDoc, lImages, 'AutoFill'), 'True') then
     Exit(FailWith(aDetail, Format('%s fills itself from its collection (AutoFill)', [lImages.Name])));
+  // the buttons look images up by name only when the list allows it
+  if SameText(OwnPropertyValue(lDoc, lImages, 'ImageNameAvailable'), 'False') then
+    Exit(FailWith(aDetail, Format('%s has ImageNameAvailable = False', [lImages.Name])));
+  // A glyph button lost its glyph when code gave the action an index outside its list (or -1); a button with
+  // Images keeps its own image. Any unit may name the action (Form.actName); a namesake only costs a conversion.
+  for var lScanUnit in State.fUnits do
+    for var lWrite in lScanUnit.ImageWrites do
+      if SameText(lWrite.Receiver, lAction.Name) then
+        Exit(FailWith(aDetail, Format('%s(%d) sets %s.%s in code', [lScanUnit.FileName, lWrite.Line, lAction.Name,
+          lWrite.Member])));
+  // with Images set, TSpeedButton.ActionChange takes the action's GroupIndex on load; with a glyph it keeps its own
+  if not SameText(aCandidate.fObj.ObjClassName, 'TBitBtn') and
+    (StrToIntDef(OwnPropertyValue(lDoc, aCandidate.fObj, 'GroupIndex'), 0) <>
+    StrToIntDef(OwnPropertyValue(lDoc, lAction, 'GroupIndex'), 0)) then
+    Exit(FailWith(aDetail, Format('GroupIndex %d differs from the action''s %d, which the VCL would take over',
+      [StrToIntDef(OwnPropertyValue(lDoc, aCandidate.fObj, 'GroupIndex'), 0),
+      StrToIntDef(OwnPropertyValue(lDoc, lAction, 'GroupIndex'), 0)])));
   lCollectionName := '';
   for var lProp in lImages.Props do
     if (not lProp.InCollectionItem) and SameText(lProp.Path, 'ImageCollection') then
@@ -4666,27 +4730,56 @@ begin
 end;
 
 procedure AddGlyphVariant(aVariants: TObjectList<TList<TCandidate>>; aCandidate: TCandidate);
-var
-  lMatch: Boolean;
 begin
-  // Buttons of one action that show the same glyph share collection items. A button joins the first variant with
-  // its sub-glyph count whose buttons of its glyph size show the same glyph; a glyph of another size counts as the
-  // same picture at that size and becomes another source of the item.
+  // Buttons of one action that show the same glyph (same size and sub-glyphs) share collection items. Glyphs of
+  // other sizes get items of their own: a larger source would replace the picture of a smaller one at a higher
+  // scale, and nothing proves that both show the same picture.
   for var lVariant in aVariants do
-    if lVariant[0].fNumGlyphs = aCandidate.fNumGlyphs then
+    if (lVariant[0].fNumGlyphs = aCandidate.fNumGlyphs) and (GlyphSize(lVariant[0]) = GlyphSize(aCandidate)) and
+      (GlyphStatesKey(lVariant[0]) = GlyphStatesKey(aCandidate)) then
     begin
-      lMatch := True;
-      for var c in lVariant do
-        if (GlyphSize(c) = GlyphSize(aCandidate)) and (GlyphStatesKey(c) <> GlyphStatesKey(aCandidate)) then
-          lMatch := False;
-      if lMatch then
-      begin
-        lVariant.Add(aCandidate);
-        Exit;
-      end;
+      lVariant.Add(aCandidate);
+      Exit;
     end;
   aVariants.Add(TList<TCandidate>.Create);
   aVariants.Last.Add(aCandidate);
+end;
+
+procedure AppendListEntries(aDoc: TDfmDocument; aList: TDfmObjectInfo; aEntries: TList<TListEntry>;
+  aEdits: TDictionary<Integer, TLineEdit>; const aLineBreak: string);
+var
+  lStart, lClose: Integer;
+  lItemIndent, lText: string;
+  sb: TStringBuilder;
+begin
+  if not FindCollectionLines(aDoc, aList, 'Images', lStart, lClose) then
+    raise EImageListConversion.CreateFmt('%s.Images is not a readable collection', [aList.Name]);
+  lItemIndent := LeadingWhitespace(aDoc.Lines[lStart]) + '  ';
+  sb := TStringBuilder.Create;
+  try
+    for var lEntry in aEntries do
+      sb.Append(lItemIndent).Append('item').Append(aLineBreak)
+        .Append(lItemIndent).Append('  CollectionIndex = ').Append(lEntry.CollectionIndex).Append(aLineBreak)
+        .Append(lItemIndent).Append('  CollectionName = ').Append(QuotedStr(lEntry.Name)).Append(aLineBreak)
+        .Append(lItemIndent).Append('  Name = ').Append(QuotedStr(lEntry.Name)).Append(aLineBreak)
+        .Append(lItemIndent).Append('end').Append(aLineBreak);
+    lText := sb.ToString;
+  finally
+    sb.Free;
+  end;
+  // the last new item closes the collection
+  lText := Copy(lText, 1, Length(lText) - Length(aLineBreak)) + '>' + aLineBreak;
+  AppendCollectionItems(aDoc, aList, 'Images', lText, aEdits, aLineBreak);
+end;
+
+function MirrorsList(aTwin, aList: TVirtualImageList): Boolean;
+begin
+  Result := (aTwin.Images.Count = aList.Images.Count) and not aTwin.AutoFill;
+  for var i := 0 to aList.Images.Count - 1 do
+    if Result then
+      Result := (aTwin.Images[i].CollectionIndex = aList.Images[i].CollectionIndex) and
+        SameText(aTwin.Images[i].Name, aList.Images[i].Name) and
+        (aTwin.Images[i].Disabled = aList.Images[i].Disabled);
 end;
 
 procedure TConverterAccess.BuildActionEdits(aDoc: TDfmDocument; aUnit: TPasUnitInfo; aCandidates: TList<TCandidate>;
@@ -4694,15 +4787,19 @@ procedure TConverterAccess.BuildActionEdits(aDoc: TDfmDocument; aUnit: TPasUnitI
   const aLineBreak: string);
 var
   lGroup: TActionImageGroup;
-  lRoot, lNewRoot: TConverterRoot;
+  lRoot: TConverterRoot;
   lCollection, lNewItems: TImageCollection;
-  lList: TVirtualImageList;
+  lList, lTwin: TVirtualImageList;
   lActions: TList<TDfmObjectInfo>;
   lVariants: TObjectList<TList<TCandidate>>;
-  lSizes: TList<TPoint>;
+  lAppends: TObjectDictionary<TDfmObjectInfo, TCollectionAppend>;
+  lAppend: TCollectionAppend;
+  lEntries: TList<TListEntry>;
+  lEntry: TListEntry;
+  lTwinObjs: TList<TDfmObjectInfo>;
   lSource: TCandidate;
-  lListItems, sb: TStringBuilder;
-  lName, lItemIndent, lText, lIndent: string;
+  sb: TStringBuilder;
+  lName, lText, lIndent, lRootText: string;
   lListCount, lIndex, lStart, lClose, lLine: Integer;
   lRef: TImageList;
   lPng: TBytes;
@@ -4713,6 +4810,15 @@ var
   lKnown: TList<TKnownImage>;
   lImage: TKnownImage;
   lGenObj: TDfmObjectInfo;
+
+  // the list of an action list is never another list's twin
+  function IsGroupList(aObj: TDfmObjectInfo): Boolean;
+  begin
+    Result := False;
+    for var g in aGroups do
+      if g.Images = aObj then
+        Result := True;
+  end;
 
   function UniqueItemName(const aBase: string): string;
   var
@@ -4734,7 +4840,8 @@ begin
   // button with its own glyph never showed the action's image, and the VCL keeps a button's stored ImageIndex when
   // it loads the action. A button whose glyph size differs from the list uses a list of its size over the same
   // collection with the same items, so its index and name resolve to the same image. An image whose PNG data equals
-  // an image of the list (or one added before) reuses that item.
+  // an enabled image of the list (or one added before) reuses that item. Lists over the same collection share its
+  // new items, which are appended once.
   for var c in aCandidates do
   begin
     lGroup := nil;
@@ -4751,234 +4858,253 @@ begin
     lGroup.Members.Add(c);
   end;
 
-  for lGroup in aGroups do
-  begin
-    lRoot := LoadConverterRoot(aDoc.ObjectText(lGroup.Collection) + aDoc.ObjectText(lGroup.Images));
-    lNewRoot := TConverterRoot.Create(nil);
-    lActions := TList<TDfmObjectInfo>.Create;
-    lListItems := TStringBuilder.Create;
-    lKnown := TList<TKnownImage>.Create;
-    try
-      lNewRoot.Name := 'ImageListConverterRoot';
-      lCollection := lRoot.FindComponent(lGroup.Collection.Name) as TImageCollection;
-      lList := lRoot.FindComponent(lGroup.Images.Name) as TVirtualImageList;
-      if (lCollection = nil) or (lList = nil) then
-        raise EImageListConversion.CreateFmt('%s or %s could not be read', [lGroup.Collection.Name,
-          lGroup.Images.Name]);
-      lGroup.OldItemCount := lCollection.Count;
-      lGroup.OldListCount := lList.Images.Count;
-      lGroup.ListWidth := lList.Width;
-      lGroup.ListHeight := lList.Height;
-      lNewItems := TImageCollection.Create(lNewRoot);
-      lNewItems.Name := lGroup.Collection.Name;
-      lListCount := lGroup.OldListCount;
-      if not FindCollectionLines(aDoc, lGroup.Images, 'Images', lStart, lClose) then
-        raise EImageListConversion.CreateFmt('%s.Images is not a readable collection', [lGroup.Images.Name]);
-      lItemIndent := LeadingWhitespace(aDoc.Lines[lStart]) + '  ';
-      // the images the list already holds; TWICImage writes the PNG data it was loaded from
-      for var i := 0 to lList.Images.Count - 1 do
+  lAppends := TObjectDictionary<TDfmObjectInfo, TCollectionAppend>.Create([doOwnsValues]);
+  try
+    for lGroup in aGroups do
+    begin
+      if not lAppends.TryGetValue(lGroup.Collection, lAppend) then
       begin
-        lIndex := lList.Images[i].CollectionIndex;
-        if (lIndex < 0) or (lIndex >= lCollection.Count) then
-          Continue;
-        SetLength(lPngs, lCollection.Images[lIndex].SourceImages.Count);
-        for var j := 0 to High(lPngs) do
-        begin
-          lStream := TBytesStream.Create;
-          try
-            lCollection.Images[lIndex].SourceImages[j].Image.SaveToStream(lStream);
-            lPngs[j] := Copy(lStream.Bytes, 0, lStream.Size);
-          finally
-            lStream.Free;
-          end;
-        end;
-        lImage.Pngs := lPngs;
-        lImage.ListIndex := i;
-        lImage.Name := lList.Images[i].Name;
-        lKnown.Add(lImage);
+        lAppend := TCollectionAppend.Create;
+        lAppends.Add(lGroup.Collection, lAppend);
+        lAppend.Root := LoadConverterRoot(aDoc.ObjectText(lGroup.Collection));
+        lCollection := lAppend.Root.FindComponent(lGroup.Collection.Name) as TImageCollection;
+        if lCollection = nil then
+          raise EImageListConversion.CreateFmt('%s could not be read', [lGroup.Collection.Name]);
+        lAppend.OldCount := lCollection.Count;
+        lAppend.NewRoot := TConverterRoot.Create(nil);
+        lAppend.NewRoot.Name := 'ImageListConverterRoot';
+        lAppend.Items := TImageCollection.Create(lAppend.NewRoot);
+        lAppend.Items.Name := lGroup.Collection.Name;
       end;
+      lNewItems := lAppend.Items;
 
-      for var c in lGroup.Members do
-        if not lActions.Contains(c.fAction) then
-          lActions.Add(c.fAction);
-      lActions.Sort(TComparer<TDfmObjectInfo>.Construct(
-        function(const aLeft, aRight: TDfmObjectInfo): Integer
-        begin
-          Result := CompareValue(aLeft.HeaderLine, aRight.HeaderLine);
-        end));
-
-      for var lAction in lActions do
-      begin
-        lVariants := TObjectList<TList<TCandidate>>.Create;
-        try
-          for var c in lGroup.Members do
-            if c.fAction = lAction then
-              AddGlyphVariant(lVariants, c);
-          for var lVariant in lVariants do
+      // the list, and other lists over the same collection that an earlier run may have made as its twins
+      lTwinObjs := TList<TDfmObjectInfo>.Create;
+      try
+        lRootText := aDoc.ObjectText(lGroup.Collection) + aDoc.ObjectText(lGroup.Images);
+        for var lObj in aDoc.Objects do
+          if (lObj.Kind = dokObject) and SameText(lObj.ObjClassName, 'TVirtualImageList') and
+            SameText(OwnPropertyValue(aDoc, lObj, 'ImageCollection'), lGroup.Collection.Name) and
+            not IsGroupList(lObj) then
           begin
-            lSizes := TList<TPoint>.Create;
-            try
-              for var c in lVariant do
-                if not lSizes.Contains(GlyphSize(c)) then
-                  lSizes.Add(GlyphSize(c));
-              lSizes.Sort(TComparer<TPoint>.Construct(
-                function(const aLeft, aRight: TPoint): Integer
-                begin
-                  Result := CompareValue(aLeft.X, aRight.X);
-                  if Result = 0 then
-                    Result := CompareValue(aLeft.Y, aRight.Y);
-                end));
-              for var s := 0 to lVariant[0].fNumGlyphs - 1 do
+            lTwinObjs.Add(lObj);
+            lRootText := lRootText + aDoc.ObjectText(lObj);
+          end;
+        lRoot := LoadConverterRoot(lRootText);
+        try
+          lCollection := lRoot.FindComponent(lGroup.Collection.Name) as TImageCollection;
+          lList := lRoot.FindComponent(lGroup.Images.Name) as TVirtualImageList;
+          if (lCollection = nil) or (lList = nil) then
+            raise EImageListConversion.CreateFmt('%s or %s could not be read', [lGroup.Collection.Name,
+              lGroup.Images.Name]);
+          for var lObj in lTwinObjs do
+          begin
+            lTwin := lRoot.FindComponent(lObj.Name) as TVirtualImageList;
+            if (lTwin <> nil) and MirrorsList(lTwin, lList) then
+            begin
+              lGroup.ExistingTwins.Add(lObj);
+              lGroup.ExistingTwinSizes.Add(TPoint.Create(lTwin.Width, lTwin.Height));
+            end;
+          end;
+          lGroup.OldItemCount := lAppend.OldCount;
+          lGroup.OldListCount := lList.Images.Count;
+          lGroup.ListWidth := lList.Width;
+          lGroup.ListHeight := lList.Height;
+          lListCount := lGroup.OldListCount;
+
+          lActions := TList<TDfmObjectInfo>.Create;
+          lKnown := TList<TKnownImage>.Create;
+          lEntries := TList<TListEntry>.Create;
+          try
+            // the enabled images the list already holds; TWICImage writes the PNG data it was loaded from
+            for var i := 0 to lList.Images.Count - 1 do
+            begin
+              lIndex := lList.Images[i].CollectionIndex;
+              if lList.Images[i].Disabled or (lIndex < 0) or (lIndex >= lCollection.Count) then
+                Continue;
+              SetLength(lPngs, lCollection.Images[lIndex].SourceImages.Count);
+              for var j := 0 to High(lPngs) do
               begin
-                // one image per state, with one source per glyph size (smallest first)
-                lPngs := nil;
-                for lSize in lSizes do
-                begin
-                  lSource := nil;
-                  for var c in lVariant do
-                    if (lSource = nil) and (GlyphSize(c) = lSize) then
-                      lSource := c;
-                  lRef := CreateStateImageList(lSource, s);
-                  try
-                    if not ExportImageListPng(lRef, 0, lSource.fFinding, lPng) then
-                      raise EImageListConversion.CreateFmt('%s: %s', [lSource.fObj.Name,
-                        lSource.fFinding.ErrorMessage]);
-                  finally
-                    lRef.Free;
-                  end;
-                  lPngs := lPngs + [lPng];
-                end;
-                if not FindKnownImage(lKnown, lPngs, lImage) then
-                begin
-                  lName := UniqueItemName(lAction.Name + cGlyphStateSuffixes[s]);
-                  for lPng in lPngs do
-                  begin
-                    lStream := TBytesStream.Create(lPng);
-                    try
-                      lNewItems.Add(lName, lStream);
-                    finally
-                      lStream.Free;
-                    end;
-                  end;
-                  lIndex := lGroup.OldItemCount + lNewItems.GetIndexByName(lName);
-                  lListItems.Append(lItemIndent).Append('item').Append(aLineBreak)
-                    .Append(lItemIndent).Append('  CollectionIndex = ').Append(lIndex).Append(aLineBreak)
-                    .Append(lItemIndent).Append('  CollectionName = ').Append(QuotedStr(lName)).Append(aLineBreak)
-                    .Append(lItemIndent).Append('  Name = ').Append(QuotedStr(lName)).Append(aLineBreak)
-                    .Append(lItemIndent).Append('end').Append(aLineBreak);
-                  lImage.Pngs := lPngs;
-                  lImage.ListIndex := lListCount;
-                  lImage.Name := lName;
-                  lKnown.Add(lImage);
-                  Inc(lListCount);
-                end;
-                for var c in lVariant do
-                begin
-                  c.fImageIndexes[s] := lImage.ListIndex;
-                  if s = 0 then
-                    c.fTargetImageName := lImage.Name;
+                lStream := TBytesStream.Create;
+                try
+                  lCollection.Images[lIndex].SourceImages[j].Image.SaveToStream(lStream);
+                  lPngs[j] := Copy(lStream.Bytes, 0, lStream.Size);
+                finally
+                  lStream.Free;
                 end;
               end;
-            finally
-              lSizes.Free;
+              lImage.Pngs := lPngs;
+              lImage.ListIndex := i;
+              lImage.Name := lList.Images[i].Name;
+              lKnown.Add(lImage);
             end;
-          end;
-        finally
-          lVariants.Free;
-        end;
-      end;
 
-      // new collection items: streamed by the real component, appended to the existing text
-      if lNewItems.Count > 0 then
-      begin
-        lGenDoc := TDfmDocument.Create('(generated)');
-        try
-          if not lGenDoc.ParseText(StreamToDfmText(lNewRoot)) then
-            raise EImageListConversion.Create('generated collection text could not be parsed: ' + lGenDoc.ParseError);
-          lGenObj := lGenDoc.FindObject(lGroup.Collection.Name);
-          if (lGenObj = nil) or not FindCollectionLines(lGenDoc, lGenObj, 'Images', lStart, lClose) or
-            (lClose = lStart) then
-            raise EImageListConversion.Create('generated collection text misses its items');
-          sb := TStringBuilder.Create;
-          try
-            for var i := lStart + 1 to lClose do
+            for var c in lGroup.Members do
+              if not lActions.Contains(c.fAction) then
+                lActions.Add(c.fAction);
+            lActions.Sort(TComparer<TDfmObjectInfo>.Construct(
+              function(const aLeft, aRight: TDfmObjectInfo): Integer
+              begin
+                Result := CompareValue(aLeft.HeaderLine, aRight.HeaderLine);
+              end));
+
+            for var lAction in lActions do
             begin
-              lText := lGenDoc.Lines[i];
-              if StartsStr(lGenObj.Indent, lText) then
-                lText := lGroup.Collection.Indent + Copy(lText, Length(lGenObj.Indent) + 1, MaxInt);
-              sb.Append(lText).Append(aLineBreak);
+              lVariants := TObjectList<TList<TCandidate>>.Create;
+              try
+                for var c in lGroup.Members do
+                  if c.fAction = lAction then
+                    AddGlyphVariant(lVariants, c);
+                for var lVariant in lVariants do
+                begin
+                  lSource := lVariant[0];
+                  for var s := 0 to lSource.fNumGlyphs - 1 do
+                  begin
+                    // one image per state
+                    lRef := CreateStateImageList(lSource, s);
+                    try
+                      if not ExportImageListPng(lRef, 0, lSource.fFinding, lPng) then
+                        raise EImageListConversion.CreateFmt('%s: %s', [lSource.fObj.Name,
+                          lSource.fFinding.ErrorMessage]);
+                    finally
+                      lRef.Free;
+                    end;
+                    lPngs := [lPng];
+                    if not FindKnownImage(lKnown, lPngs, lImage) then
+                    begin
+                      lName := UniqueItemName(lAction.Name + cGlyphStateSuffixes[s]);
+                      lStream := TBytesStream.Create(lPng);
+                      try
+                        lNewItems.Add(lName, lStream);
+                      finally
+                        lStream.Free;
+                      end;
+                      lEntry.CollectionIndex := lAppend.OldCount + lNewItems.GetIndexByName(lName);
+                      lEntry.Name := lName;
+                      lEntries.Add(lEntry);
+                      lImage.Pngs := lPngs;
+                      lImage.ListIndex := lListCount;
+                      lImage.Name := lName;
+                      lKnown.Add(lImage);
+                      Inc(lListCount);
+                    end;
+                    for var c in lVariant do
+                    begin
+                      c.fImageIndexes[s] := lImage.ListIndex;
+                      if s = 0 then
+                        c.fTargetImageName := lImage.Name;
+                    end;
+                  end;
+                end;
+              finally
+                lVariants.Free;
+              end;
             end;
-            lText := sb.ToString;
+
+            // the new items go into the list and into the lists of other sizes an earlier run made
+            if lEntries.Count > 0 then
+            begin
+              AppendListEntries(aDoc, lGroup.Images, lEntries, aEdits, aLineBreak);
+              for var lObj in lGroup.ExistingTwins do
+                AppendListEntries(aDoc, lObj, lEntries, aEdits, aLineBreak);
+            end;
           finally
-            sb.Free;
+            lEntries.Free;
+            lKnown.Free;
+            lActions.Free;
           end;
         finally
-          lGenDoc.Free;
+          lRoot.Free;
         end;
-        AppendCollectionItems(aDoc, lGroup.Collection, 'Images', lText, aEdits, aLineBreak);
-      end;
-      if lListCount > lGroup.OldListCount then
-      begin
-        lText := lListItems.ToString;
-        // the last new item closes the collection
-        lText := Copy(lText, 1, Length(lText) - Length(aLineBreak)) + '>' + aLineBreak;
-        AppendCollectionItems(aDoc, lGroup.Images, 'Images', lText, aEdits, aLineBreak);
-      end;
-    finally
-      lKnown.Free;
-      lListItems.Free;
-      lActions.Free;
-      lNewRoot.Free;
-      lRoot.Free;
-    end;
-
-    // the list each button uses: the action list's images, or a list of the glyph size over the same collection
-    for var c in lGroup.Members do
-    begin
-      lSize := GlyphSize(c);
-      if (lSize.X = lGroup.ListWidth) and (lSize.Y = lGroup.ListHeight) then
-        c.fTargetList := lGroup.Images.Name
-      else begin
-        lIndex := lGroup.TwinSizes.IndexOf(lSize);
-        if lIndex < 0 then
-        begin
-          lName := lGroup.Images.Name + IntToStr(lSize.X);
-          if lSize.X <> lSize.Y then
-            lName := lName + 'x' + IntToStr(lSize.Y);
-          lGroup.TwinNames.Add(UniqueComponentName(aUnit, lName, aUsedNames));
-          lIndex := lGroup.TwinSizes.Add(lSize);
-        end;
-        c.fTargetList := lGroup.TwinNames[lIndex];
-      end;
-    end;
-
-    // the buttons: Glyph.Data/NumGlyphs and the stored copies of the action's image become the new binding
-    for var c in lGroup.Members do
-    begin
-      if c.fFinding.Status <> icsConvertible then
-        Continue;
-      lIndent := LeadingWhitespace(aDoc.Lines[c.fGlyphLine]);
-      sb := TStringBuilder.Create;
-      try
-        sb.Append(lIndent).Append('Images = ').Append(c.fTargetList).Append(aLineBreak);
-        sb.Append(lIndent).Append('ImageIndex = ').Append(c.fImageIndexes[0]).Append(aLineBreak);
-        sb.Append(lIndent).Append('ImageName = ').Append(QuotedStr(c.fTargetImageName)).Append(aLineBreak);
-        for var s := 1 to c.fNumGlyphs - 1 do
-          sb.Append(lIndent).Append(cGlyphStateProperties[s]).Append(' = ').Append(c.fImageIndexes[s])
-            .Append(aLineBreak);
-        AddLineEdit(aEdits, c.fGlyphLine, c.fGlyphEndLine, sb.ToString);
       finally
-        sb.Free;
+        lTwinObjs.Free;
       end;
-      if c.fNumGlyphsLine >= 0 then
-        AddLineEdit(aEdits, c.fNumGlyphsLine, c.fNumGlyphsLine, '');
-      for var lPropName in TArray<string>.Create('ImageIndex', 'ImageName') do
+
+      // the list each button uses: the action list's images, or a list of the glyph size over the same collection
+      for var c in lGroup.Members do
       begin
-        lLine := FindOwnPropertyLine(aDoc, c.fObj, lPropName);
-        if lLine >= 0 then
-          AddLineEdit(aEdits, lLine, lLine, '');
+        lSize := GlyphSize(c);
+        if (lSize.X = lGroup.ListWidth) and (lSize.Y = lGroup.ListHeight) then
+          c.fTargetList := lGroup.Images.Name
+        else if lGroup.ExistingTwinSizes.IndexOf(lSize) >= 0 then
+          c.fTargetList := lGroup.ExistingTwins[lGroup.ExistingTwinSizes.IndexOf(lSize)].Name
+        else begin
+          lIndex := lGroup.TwinSizes.IndexOf(lSize);
+          if lIndex < 0 then
+          begin
+            lName := lGroup.Images.Name + IntToStr(lSize.X);
+            if lSize.X <> lSize.Y then
+              lName := lName + 'x' + IntToStr(lSize.Y);
+            lGroup.TwinNames.Add(UniqueComponentName(aUnit, lName, aUsedNames));
+            lIndex := lGroup.TwinSizes.Add(lSize);
+          end;
+          c.fTargetList := lGroup.TwinNames[lIndex];
+        end;
+      end;
+
+      // the buttons: Glyph.Data/NumGlyphs and the stored copies of the action's image become the new binding
+      for var c in lGroup.Members do
+      begin
+        if c.fFinding.Status <> icsConvertible then
+          Continue;
+        lIndent := LeadingWhitespace(aDoc.Lines[c.fGlyphLine]);
+        sb := TStringBuilder.Create;
+        try
+          sb.Append(lIndent).Append('Images = ').Append(c.fTargetList).Append(aLineBreak);
+          sb.Append(lIndent).Append('ImageIndex = ').Append(c.fImageIndexes[0]).Append(aLineBreak);
+          sb.Append(lIndent).Append('ImageName = ').Append(QuotedStr(c.fTargetImageName)).Append(aLineBreak);
+          for var s := 1 to c.fNumGlyphs - 1 do
+            sb.Append(lIndent).Append(cGlyphStateProperties[s]).Append(' = ').Append(c.fImageIndexes[s])
+              .Append(aLineBreak);
+          AddLineEdit(aEdits, c.fGlyphLine, c.fGlyphEndLine, sb.ToString);
+        finally
+          sb.Free;
+        end;
+        if c.fNumGlyphsLine >= 0 then
+          AddLineEdit(aEdits, c.fNumGlyphsLine, c.fNumGlyphsLine, '');
+        for var lPropName in TArray<string>.Create('ImageIndex', 'ImageName') do
+        begin
+          lLine := FindOwnPropertyLine(aDoc, c.fObj, lPropName);
+          if lLine >= 0 then
+            AddLineEdit(aEdits, lLine, lLine, '');
+        end;
       end;
     end;
+
+    // new collection items: streamed by the real component, appended once per collection
+    for var lPair in lAppends do
+    begin
+      lAppend := lPair.Value;
+      if lAppend.Items.Count = 0 then
+        Continue;
+      lGenDoc := TDfmDocument.Create('(generated)');
+      try
+        if not lGenDoc.ParseText(StreamToDfmText(lAppend.NewRoot)) then
+          raise EImageListConversion.Create('generated collection text could not be parsed: ' + lGenDoc.ParseError);
+        lGenObj := lGenDoc.FindObject(lPair.Key.Name);
+        if (lGenObj = nil) or not FindCollectionLines(lGenDoc, lGenObj, 'Images', lStart, lClose) or
+          (lClose = lStart) then
+          raise EImageListConversion.Create('generated collection text misses its items');
+        sb := TStringBuilder.Create;
+        try
+          for var i := lStart + 1 to lClose do
+          begin
+            lText := lGenDoc.Lines[i];
+            if StartsStr(lGenObj.Indent, lText) then
+              lText := lPair.Key.Indent + Copy(lText, Length(lGenObj.Indent) + 1, MaxInt);
+            sb.Append(lText).Append(aLineBreak);
+          end;
+          lText := sb.ToString;
+        finally
+          sb.Free;
+        end;
+      finally
+        lGenDoc.Free;
+      end;
+      AppendCollectionItems(aDoc, lPair.Key, 'Images', lText, aEdits, aLineBreak);
+    end;
+  finally
+    lAppends.Free;
   end;
 end;
 
@@ -5012,9 +5138,16 @@ begin
     if aLineBreak <> #13#10 then
       lBlocks := StringReplace(lBlocks, aLineBreak, #13#10, [rfReplaceAll]);
 
+    lText := '';
+    for var lObj in lGroup.ExistingTwins do
+    begin
+      if aNewDoc.FindObject(lObj.Name) = nil then
+        raise EImageListConversion.CreateFmt('the converted DFM misses %s', [lObj.Name]);
+      lText := lText + aNewDoc.ObjectText(aNewDoc.FindObject(lObj.Name));
+    end;
     lOldRoot := LoadConverterRoot(aDoc.ObjectText(lGroup.Collection) + aDoc.ObjectText(lGroup.Images));
     try
-      lNewRoot := LoadConverterRoot(aNewDoc.ObjectText(lCollection) + aNewDoc.ObjectText(lImages) + lBlocks);
+      lNewRoot := LoadConverterRoot(aNewDoc.ObjectText(lCollection) + aNewDoc.ObjectText(lImages) + lText + lBlocks);
       try
         lOldCollection := lOldRoot.FindComponent(lGroup.Collection.Name) as TImageCollection;
         lOldList := lOldRoot.FindComponent(lGroup.Images.Name) as TVirtualImageList;
@@ -5054,6 +5187,14 @@ begin
               not SameText(lTwin.Images[k].Name, lNewList.Images[k].Name) then
               raise EImageListConversion.CreateFmt('%s: item %d differs from %s', [lGroup.TwinNames[i], k,
                 lGroup.Images.Name]);
+          lTwin.UpdateImageList;
+        end;
+        for var i := 0 to lGroup.ExistingTwins.Count - 1 do
+        begin
+          lTwin := lNewRoot.FindComponent(lGroup.ExistingTwins[i].Name) as TVirtualImageList;
+          if (lTwin = nil) or not MirrorsList(lTwin, lNewList) then
+            raise EImageListConversion.CreateFmt('%s does not mirror %s', [lGroup.ExistingTwins[i].Name,
+              lGroup.Images.Name]);
           lTwin.UpdateImageList;
         end;
 
