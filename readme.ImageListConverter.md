@@ -123,13 +123,38 @@ What a conversion changes:
 - The new components are appended at the end of the form, their fields are inserted at the start of the
   form class, and the `uses` clause is extended as for image lists.
 
+Buttons linked to an `Action` share the image list of the action instead:
+
+- The action must sit in a `TActionList` of the same form whose `Images` is a `TVirtualImageList` of that
+  form (not `AutoFill`) over a `TImageCollection` of that form. Otherwise the button is skipped as
+  `action-linked`; a list that is still a `TImageList` needs a conversion run first.
+- The button's images are appended to that collection and list, so existing indexes stay. They are named
+  after the action (`actSave`, `actSave_Disabled`); buttons of one action with the same glyph share them,
+  different glyphs get their own (`actSave2`). Glyphs of the same action in other sizes become further
+  sources of the same item.
+- A button whose glyph size differs from the list uses a new `TVirtualImageList` of its size over the same
+  collection with the same items, named after the list plus the size (`ActionImages24`), so an image name or
+  index means the same picture in both lists.
+- The button gets `Images`, `ImageIndex` and `ImageName` of its own glyph; a stored copy of the action's
+  `ImageIndex`/`ImageName` is replaced. The action, and menu items or other controls linked to it, stay
+  unchanged.
+
+This keeps what the button showed. A `TBitBtn` or `TSpeedButton` with its own glyph never shows the action's
+image: the VCL keeps the glyph when it loads the action, and a later change of `Action.ImageIndex` or
+`Action.ImageName` reaches the glyph only when the glyph is empty or equal to the action's image. With `Images`
+set, the VCL keeps the button's stored `ImageIndex` when it loads the action, and `TBitBtnActionLink` and
+`TSpeedButtonActionLink` never set the button's `ImageIndex` later. One case differs: a legacy glyph equal to
+the action's image follows later changes of the action's image, the converted button does not. To change the picture in code, set the
+button's `ImageName` (or `ImageIndex`); with the shared list, every image of the action list is available by
+name.
+
 A button is skipped, with the reason in the report, when:
 
 | Reason key | Rule |
 | --- | --- |
 | `glyph-changed-in-code` | Code uses a glyph or image member of the button (`Glyph`, `NumGlyphs`, `CopyImage`, `Images`, `ImageIndex`, `Kind`, `Action`, `Assign` and the like), or changes `Glyph`/`NumGlyphs` on an expression the tool cannot attribute, for example `TSpeedButton(Sender).Glyph`; the latter blocks every button of the form. |
 | `passed-in-code` | The button, also as `Form.Button`, is assigned to a variable or passed to a routine other than `Assigned`/`FreeAndNil`, `THighDpiAdjuster.RenderButtonImage` or an event handler of the form (`btnOkClick(btnOk)`, an `On*` value in the DFM of the form or a descendant). Assigning it to `ActiveControl` or `FocusControl` is allowed. |
-| `action-linked` | The button has an `Action`; the action can supply its own image. |
+| `action-linked` | The button has an `Action` whose action list has no shareable `TVirtualImageList` on the same form (see above). |
 | `has-images` | The button already stores `Images`, an image index or name, or a `Kind`. |
 | `glyph-geometry` | The bitmap cannot be read, or its width is not a multiple of `NumGlyphs`. |
 | `list-conversion-pending` | The same file also has image lists to convert in this run; run the tool again after applying them. |
