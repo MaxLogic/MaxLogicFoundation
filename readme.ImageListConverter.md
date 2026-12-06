@@ -143,7 +143,7 @@ Buttons linked to an `Action` share the image list of the action instead:
 - A button whose glyph size differs from the list uses a `TVirtualImageList` of its size over the same
   collection with the same items, named after the list plus the size (`ActionImages24`), so an image name or
   index means the same picture in both lists. A later run reuses such a list and appends the new items to it,
-  too.
+  too, when it holds the same entries as exactly one action list, scales like it and resolves names.
 - The button gets `Images`, `ImageIndex` and `ImageName` of its own glyph; a stored copy of the action's
   `ImageIndex`/`ImageName` is replaced. The action, and menu items or other controls linked to it, stay
   unchanged.

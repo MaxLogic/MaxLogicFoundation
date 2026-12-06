@@ -91,6 +91,8 @@ type
     procedure ActionListWithoutImageNamesIsSkipped;
     [Test]
     procedure ActionImageSetInCodeIsSkipped;
+    [Test]
+    procedure ExistingTwinIsReusedOnlyWhenItFitsOneList;
   end;
 
 implementation
@@ -1585,6 +1587,70 @@ begin
   finally
     lConverter.Free;
   end;
+end;
+
+procedure TImageListConverterTests.ExistingTwinIsReusedOnlyWhenItFitsOneList;
+var
+  lConverter: TImageListConverter;
+  lResult: TImageListFileResult;
+  lFinding: TImageListFinding;
+  lBefore, lRun1, lText, lBlock: string;
+begin
+  // the first run makes ActImages24, the 24 px twin of ActImages
+  lBefore := TFile.ReadAllText(WorkFile('GlyphActionForm.dfm'));
+  lConverter := RunGlyphConverter(True);
+  try
+    Assert.AreEqual(ifsWritten, FindFileResult(lConverter, 'GlyphActionForm.dfm').Status);
+  finally
+    lConverter.Free;
+  end;
+  lRun1 := TFile.ReadAllText(WorkFile('GlyphActionForm.dfm'));
+  lRun1 := StringReplace(lRun1, '    GroupIndex = 7'#13#10, '', []);
+
+  // ActImages2 now holds the same entries as ActImages, so ActImages24 mirrors both lists; both lists get new
+  // items (btnGrouped, btnOther with its glyph again), and neither may extend ActImages24
+  lBlock := ExtractObjectBlock(lRun1, 'ActImages');
+  lText := StringReplace(lRun1, ExtractObjectBlock(lRun1, 'ActImages2'), StringReplace(lBlock,
+    'object ActImages: TVirtualImageList', 'object ActImages2: TVirtualImageList', []), []);
+  lText := StringReplace(lText, ExtractObjectBlock(lText, 'btnOther'), ExtractObjectBlock(lBefore, 'btnOther'), []);
+  TFile.WriteAllText(WorkFile('GlyphActionForm.dfm'), lText);
+  lConverter := RunGlyphConverter(True);
+  try
+    lResult := FindFileResult(lConverter, 'GlyphActionForm.dfm');
+    Assert.AreEqual(ifsWritten, lResult.Status, lResult.ErrorMessage);
+    for var lName in TArray<string>.Create('btnGrouped', 'btnOther') do
+    begin
+      lFinding := FindFindingIn(lResult, lName);
+      Assert.AreEqual(icsConverted, lFinding.Status, lName + ': ' + lFinding.ErrorMessage + lFinding.Details.Text);
+    end;
+  finally
+    lConverter.Free;
+  end;
+  lText := TFile.ReadAllText(WorkFile('GlyphActionForm.dfm'));
+  Assert.AreEqual(ExtractObjectBlock(lRun1, 'ActImages24'), ExtractObjectBlock(lText, 'ActImages24'));
+  Assert.AreEqual(11, CountSubstrings(ExtractObjectBlock(lText, 'ActImages'), 'CollectionIndex'));
+  Assert.AreEqual(11, CountSubstrings(ExtractObjectBlock(lText, 'ActImages2'), 'CollectionIndex'));
+
+  // a twin that does not scale is no twin: the 24 px button gets a new list, the fixed one stays as it was
+  lText := StringReplace(lRun1, ExtractObjectBlock(lRun1, 'btnSized24'), ExtractObjectBlock(lBefore, 'btnSized24'),
+    []);
+  lBlock := ExtractObjectBlock(lText, 'ActImages24');
+  lText := StringReplace(lText, lBlock, StringReplace(lBlock, '    Height = 24'#13#10,
+    '    Height = 24'#13#10'    Scaled = False'#13#10, []), []);
+  TFile.WriteAllText(WorkFile('GlyphActionForm.dfm'), lText);
+  lConverter := RunGlyphConverter(True);
+  try
+    lResult := FindFileResult(lConverter, 'GlyphActionForm.dfm');
+    Assert.AreEqual(ifsWritten, lResult.Status, lResult.ErrorMessage);
+    lFinding := FindFindingIn(lResult, 'btnSized24');
+    Assert.AreEqual(icsConverted, lFinding.Status, lFinding.ErrorMessage + lFinding.Details.Text);
+    Assert.AreNotEqual('ActImages24', lFinding.TargetListName);
+    Assert.AreEqual(icsConverted, FindFindingIn(lResult, 'btnGrouped').Status);
+  finally
+    lConverter.Free;
+  end;
+  Assert.AreEqual(ExtractObjectBlock(lText, 'ActImages24'), ExtractObjectBlock(TFile.ReadAllText(
+    WorkFile('GlyphActionForm.dfm')), 'ActImages24'));
 end;
 
 initialization
