@@ -1651,6 +1651,27 @@ begin
   end;
   Assert.AreEqual(ExtractObjectBlock(lText, 'ActImages24'), ExtractObjectBlock(TFile.ReadAllText(
     WorkFile('GlyphActionForm.dfm')), 'ActImages24'));
+
+  // nor is a list that cannot look images up by name
+  lText := StringReplace(lRun1, ExtractObjectBlock(lRun1, 'btnSized24'), ExtractObjectBlock(lBefore, 'btnSized24'),
+    []);
+  lBlock := ExtractObjectBlock(lText, 'ActImages24');
+  lText := StringReplace(lText, lBlock, StringReplace(lBlock, '    Height = 24'#13#10,
+    '    Height = 24'#13#10'    ImageNameAvailable = False'#13#10, []), []);
+  Assert.IsTrue(ContainsStr(lText, 'ImageNameAvailable = False'));
+  TFile.WriteAllText(WorkFile('GlyphActionForm.dfm'), lText);
+  lConverter := RunGlyphConverter(True);
+  try
+    lResult := FindFileResult(lConverter, 'GlyphActionForm.dfm');
+    Assert.AreEqual(ifsWritten, lResult.Status, lResult.ErrorMessage);
+    lFinding := FindFindingIn(lResult, 'btnSized24');
+    Assert.AreEqual(icsConverted, lFinding.Status, lFinding.ErrorMessage + lFinding.Details.Text);
+    Assert.AreNotEqual('ActImages24', lFinding.TargetListName);
+  finally
+    lConverter.Free;
+  end;
+  Assert.AreEqual(ExtractObjectBlock(lText, 'ActImages24'), ExtractObjectBlock(TFile.ReadAllText(
+    WorkFile('GlyphActionForm.dfm')), 'ActImages24'));
 end;
 
 initialization
