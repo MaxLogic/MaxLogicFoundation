@@ -75,7 +75,7 @@ A candidate is skipped, with the reason in the report, when:
 | `mutated-or-drawn-in-code` | Code changes or draws from the list: `Add*`, `Insert*`, `Replace*`, `Delete`, `Clear`, `Move`, `Draw*`, `GetBitmap`, `GetIcon`, `GetImageBitmap`, `Assign`, `SetSize`, writes to `Width`/`Height`, `ColorDepth`, `Masked`, `BkColor` and similar members. |
 | `passed-as-TImageList` | The list is assigned or passed to a variable or parameter typed `TImageList`. |
 | `with-statement` | The list is used inside a `with` block, where member access cannot be attributed reliably. |
-| `strict-TImageList-property` | A DFM property typed strictly `TImageList` references it (for example `TBalloonHint.Images`). |
+| `strict-TImageList-property` | A DFM property typed strictly `TImageList` references it (for example `TBalloonHint.Images` in Delphi 12). |
 | `unknown-reference-needs-review` | A property of an unknown or third-party class references it; needs manual review. Converted with `--allow-unknown-refs`. |
 | `datamodule-shared` | The list lives in a `TDataModule` and other units use it. |
 | `visual-inheritance` | The list is declared in an ancestor and inherited/overridden in a descendant form or inline frame (both sides are skipped); convert such lists by hand together with their descendants. |
@@ -87,6 +87,10 @@ References are checked through RTTI: a property is compatible when `TVirtualImag
 declared class (`TCustomImageList`, `TDragImageList`). The tool carries a verified list of standard VCL
 classes and image properties; classes outside it are resolved through the class ancestry found in the
 scanned units, otherwise they count as unknown.
+
+The check reads the RTTI of the VCL the tool was compiled with, so build the tool with the Delphi version
+that compiles the application. The types differ between versions: Delphi 13 declares `TBalloonHint.Images`
+as `TCustomImageList`, Delphi 12 as `TImageList`.
 
 ## Verification
 

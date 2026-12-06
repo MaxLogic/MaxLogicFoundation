@@ -26,10 +26,11 @@ This file covers building and running the tool.
 
 ## Build
 
-Build `ImageListConverter.dproj` for Win32 Release, in the IDE or with DelphiAIKit:
+Build `ImageListConverter.dproj` for Win32 Release with the Delphi version that compiles the application
+(the reference check reads that version's VCL types), in the IDE or with DelphiAIKit:
 
 ```
-DelphiAIKit.exe build --project "<MaxLogicFoundation>\tools\ImageListConverter\ImageListConverter.dproj" --delphi 23.0 --platform Win32 --config Release --ai
+DelphiAIKit.exe build --project "<MaxLogicFoundation>\tools\ImageListConverter\ImageListConverter.dproj" --delphi 37.0 --platform Win32 --config Release --ai
 ```
 
 The exe must keep the Common Controls 6 manifest from the project; without it the tool refuses to run,

@@ -425,10 +425,16 @@ begin
   lConverter := RunConverter(False);
   try
     lFinding := FindFinding(lConverter, 'ImgStrict');
+    {$IF CompilerVersion >= 37.0}
+    // Delphi 13 retyped TBalloonHint.Images to TCustomImageList; the RTTI check follows the compiled VCL.
+    Assert.AreEqual(icsConvertible, lFinding.Status, lFinding.Details.Text);
+    Assert.IsFalse(isrStrictReference in lFinding.SkipReasons);
+    {$ELSE}
     Assert.AreEqual(icsSkipped, lFinding.Status);
     Assert.IsTrue(isrStrictReference in lFinding.SkipReasons);
     Assert.IsTrue(ContainsText(lFinding.Details.Text, 'TBalloonHint.Images is typed TImageList'),
       lFinding.Details.Text);
+    {$IFEND}
   finally
     lConverter.Free;
   end;
@@ -603,7 +609,11 @@ begin
     Assert.AreEqual(ircCompatible, CheckImageListPropertyType(lParts[0], lParts[1], lDetail), lEntry + ': ' +
       lDetail);
   end;
+  {$IF CompilerVersion >= 37.0}
+  Assert.AreEqual(ircCompatible, CheckImageListPropertyType('TBalloonHint', 'Images', lDetail), lDetail);
+  {$ELSE}
   Assert.AreEqual(ircStrict, CheckImageListPropertyType('TBalloonHint', 'Images', lDetail), lDetail);
+  {$IFEND}
   Assert.AreEqual(ircUnknown, CheckImageListPropertyType('TcxButton', 'Images', lDetail), lDetail);
   Assert.AreEqual(ircUnknown, CheckImageListPropertyType('TToolBar', 'NoSuchImages', lDetail), lDetail);
 end;
