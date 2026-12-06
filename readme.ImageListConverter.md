@@ -131,7 +131,8 @@ Buttons linked to an `Action` share the image list of the action instead:
 - The button's images are appended to that collection and list, so existing indexes stay. They are named
   after the action (`actSave`, `actSave_Disabled`); buttons of one action with the same glyph share them,
   different glyphs get their own (`actSave2`). Glyphs of the same action in other sizes become further
-  sources of the same item.
+  sources of the same item. An image whose PNG data equals an image the list already holds, or one added
+  before, reuses that item; this covers identical states of a strip and glyphs that an earlier run exported.
 - A button whose glyph size differs from the list uses a new `TVirtualImageList` of its size over the same
   collection with the same items, named after the list plus the size (`ActionImages24`), so an image name or
   index means the same picture in both lists.

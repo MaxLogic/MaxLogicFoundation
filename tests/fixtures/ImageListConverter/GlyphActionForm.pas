@@ -15,6 +15,7 @@ type
     btnToggleShow: TSpeedButton;
     btnToggleHide: TSpeedButton;
     btnStrip: TBitBtn;
+    btnRepeat: TSpeedButton;
     ActImagesCollection: TImageCollection;
     ActImages: TVirtualImageList;
     ActionList1: TActionList;

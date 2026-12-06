@@ -1271,7 +1271,7 @@ begin
     lResult := FindFileResult(lConverter, 'GlyphActionForm.dfm');
     Assert.AreEqual(ifsWritten, lResult.Status, lResult.ErrorMessage);
     for var lName in TArray<string>.Create('btnExisting', 'btnNew', 'btnSized16', 'btnSized24', 'btnToggleShow',
-      'btnToggleHide', 'btnStrip') do
+      'btnToggleHide', 'btnStrip', 'btnRepeat') do
     begin
       lFinding := FindFindingIn(lResult, lName);
       Assert.AreEqual(icsConverted, lFinding.Status, lName + ': ' + lFinding.ErrorMessage + lFinding.Details.Text);
@@ -1310,6 +1310,9 @@ begin
   Assert.IsTrue(ContainsStr(ExtractObjectBlock(lText, 'btnStrip'), '    ImageIndex = 7'#13#10 +
     '    ImageName = ''actStrip'''#13#10'    DisabledImageIndex = 8'#13#10'  end'), ExtractObjectBlock(lText, 'btnStrip'));
   Assert.IsFalse(ContainsText(ExtractObjectBlock(lText, 'btnStrip'), 'NumGlyphs'));
+  // identical images are stored once: both states of btnRepeat equal the glyph of btnNew
+  Assert.IsTrue(ContainsStr(ExtractObjectBlock(lText, 'btnRepeat'), '    ImageIndex = 3'#13#10 +
+    '    ImageName = ''actNew'''#13#10'    DisabledImageIndex = 3'#13#10'  end'), ExtractObjectBlock(lText, 'btnRepeat'));
   Assert.IsTrue(ContainsStr(ExtractObjectBlock(lText, 'ActImages24'), '    Width = 24'#13#10'    Height = 24'#13#10));
   Assert.AreEqual(9, CountSubstrings(ExtractObjectBlock(lText, 'ActImages'), 'CollectionIndex'));
   Assert.AreEqual(9, CountSubstrings(ExtractObjectBlock(lText, 'ActImages24'), 'CollectionIndex'));
@@ -1326,14 +1329,35 @@ begin
   end;
   Assert.IsTrue(ContainsStr(TFile.ReadAllText(WorkFile('GlyphActionForm.pas')),
     '  TGlyphActionForm = class(TForm)'#13#10'    ActImages24: TVirtualImageList;'#13#10'    btnExisting:'));
+
+  // a later run reuses an image the list already holds: btnNew with its glyph again
+  TFile.WriteAllText(WorkFile('GlyphActionForm.dfm'), StringReplace(lText, ExtractObjectBlock(lText, 'btnNew'),
+    ExtractObjectBlock(lBefore, 'btnNew'), []));
+  lConverter := RunGlyphConverter(True);
+  try
+    lFinding := FindFindingIn(FindFileResult(lConverter, 'GlyphActionForm.dfm'), 'btnNew');
+    Assert.AreEqual(icsConverted, lFinding.Status, lFinding.ErrorMessage + lFinding.Details.Text);
+  finally
+    lConverter.Free;
+  end;
+  lText := TFile.ReadAllText(WorkFile('GlyphActionForm.dfm'));
+  Assert.IsTrue(ContainsStr(ExtractObjectBlock(lText, 'btnNew'),
+    '    Images = ActImages'#13#10'    ImageIndex = 3'#13#10'    ImageName = ''actNew'''#13#10'  end'),
+    ExtractObjectBlock(lText, 'btnNew'));
+  Assert.AreEqual(9, CountSubstrings(ExtractObjectBlock(lText, 'ActImages'), 'CollectionIndex'));
+  // nine images, actSized with two sources
+  Assert.AreEqual(10, CountSubstrings(ExtractObjectBlock(lText, 'ActImagesCollection'), 'Image.Data'));
 end;
 
 procedure TImageListConverterTests.ActionButtonsDrawLikeTheOriginal;
 const
-  cButtons: array [0 .. 6] of string = ('btnExisting', 'btnNew', 'btnSized16', 'btnSized24', 'btnToggleShow',
-    'btnToggleHide', 'btnStrip');
-  cColors: array [0 .. 6] of TColor = (cActionYellow, cActionBlue, cActionOrange, cActionOrange, cActionCyan,
-    cActionPurple, cActionTeal);
+  cButtons: array [0 .. 7] of string = ('btnExisting', 'btnNew', 'btnSized16', 'btnSized24', 'btnToggleShow',
+    'btnToggleHide', 'btnStrip', 'btnRepeat');
+  cColors: array [0 .. 7] of TColor = (cActionYellow, cActionBlue, cActionOrange, cActionOrange, cActionCyan,
+    cActionPurple, cActionTeal, cActionBlue);
+  // the disabled image of a strip: its second sub-glyph
+  cDisabledColors: array [0 .. 7] of TColor = (clNone, clNone, clNone, clNone, clNone, clNone, cActionMaroon,
+    cActionBlue);
 var
   lConverter: TImageListConverter;
   lBefore, lAfter, lOldBlocks, lNewBlocks: string;
@@ -1356,9 +1380,9 @@ begin
     for var lState in [0, 1] do
       for var lChangeImages in [False, True] do
       begin
-        // only the strip has a disabled glyph of its own; the VCL embosses a single glyph, the image list greys it
+        // only strips have a disabled glyph of their own; the VCL embosses a single glyph, the image list greys it
         lEnabled := lState = 0;
-        if not lEnabled and (cButtons[i] <> 'btnStrip') then
+        if not lEnabled and (cDisabledColors[i] = clNone) then
           Continue;
         lPrepare := nil;
         if lChangeImages then
@@ -1374,7 +1398,7 @@ begin
             if lEnabled then
               Assert.IsTrue(CountColorNear(lNew, cColors[i]) > 0, cButtons[i] + ': the image must be painted')
             else
-              Assert.IsTrue(CountColorNear(lNew, cActionMaroon) > 0, cButtons[i] +
+              Assert.IsTrue(CountColorNear(lNew, cDisabledColors[i]) > 0, cButtons[i] +
                 ': the disabled image must be painted');
           finally
             lNew.Free;

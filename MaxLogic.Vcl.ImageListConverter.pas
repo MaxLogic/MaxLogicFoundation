@@ -472,6 +472,13 @@ type
     Text: string;
   end;
 
+  // an image of an action list's collection: the PNG data of its sources and its item in the list
+  TKnownImage = record
+    Pngs: TArray<TBytes>;
+    ListIndex: Integer;
+    Name: string;
+  end;
+
   // the action-linked buttons whose actions share one action list's TVirtualImageList
   TActionImageGroup = class
   public
@@ -4638,6 +4645,26 @@ begin
   end;
 end;
 
+function SamePngs(const aLeft, aRight: TArray<TBytes>): Boolean;
+begin
+  Result := Length(aLeft) = Length(aRight);
+  for var i := 0 to High(aLeft) do
+    if Result then
+      Result := (Length(aLeft[i]) = Length(aRight[i])) and ((Length(aLeft[i]) = 0) or
+        CompareMem(@aLeft[i][0], @aRight[i][0], Length(aLeft[i])));
+end;
+
+function FindKnownImage(aKnown: TList<TKnownImage>; const aPngs: TArray<TBytes>; out aImage: TKnownImage): Boolean;
+begin
+  for var lImage in aKnown do
+    if SamePngs(lImage.Pngs, aPngs) then
+    begin
+      aImage := lImage;
+      Exit(True);
+    end;
+  Result := False;
+end;
+
 procedure AddGlyphVariant(aVariants: TObjectList<TList<TCandidate>>; aCandidate: TCandidate);
 var
   lMatch: Boolean;
@@ -4679,9 +4706,12 @@ var
   lListCount, lIndex, lStart, lClose, lLine: Integer;
   lRef: TImageList;
   lPng: TBytes;
+  lPngs: TArray<TBytes>;
   lStream: TBytesStream;
   lSize: TPoint;
   lGenDoc: TDfmDocument;
+  lKnown: TList<TKnownImage>;
+  lImage: TKnownImage;
   lGenObj: TDfmObjectInfo;
 
   function UniqueItemName(const aBase: string): string;
@@ -4703,7 +4733,8 @@ begin
   // stay) and each button gets Images, ImageIndex and ImageName of its own glyph. The action stays unchanged: a
   // button with its own glyph never showed the action's image, and the VCL keeps a button's stored ImageIndex when
   // it loads the action. A button whose glyph size differs from the list uses a list of its size over the same
-  // collection with the same items, so its index and name resolve to the same image.
+  // collection with the same items, so its index and name resolve to the same image. An image whose PNG data equals
+  // an image of the list (or one added before) reuses that item.
   for var c in aCandidates do
   begin
     lGroup := nil;
@@ -4726,6 +4757,7 @@ begin
     lNewRoot := TConverterRoot.Create(nil);
     lActions := TList<TDfmObjectInfo>.Create;
     lListItems := TStringBuilder.Create;
+    lKnown := TList<TKnownImage>.Create;
     try
       lNewRoot.Name := 'ImageListConverterRoot';
       lCollection := lRoot.FindComponent(lGroup.Collection.Name) as TImageCollection;
@@ -4743,6 +4775,28 @@ begin
       if not FindCollectionLines(aDoc, lGroup.Images, 'Images', lStart, lClose) then
         raise EImageListConversion.CreateFmt('%s.Images is not a readable collection', [lGroup.Images.Name]);
       lItemIndent := LeadingWhitespace(aDoc.Lines[lStart]) + '  ';
+      // the images the list already holds; TWICImage writes the PNG data it was loaded from
+      for var i := 0 to lList.Images.Count - 1 do
+      begin
+        lIndex := lList.Images[i].CollectionIndex;
+        if (lIndex < 0) or (lIndex >= lCollection.Count) then
+          Continue;
+        SetLength(lPngs, lCollection.Images[lIndex].SourceImages.Count);
+        for var j := 0 to High(lPngs) do
+        begin
+          lStream := TBytesStream.Create;
+          try
+            lCollection.Images[lIndex].SourceImages[j].Image.SaveToStream(lStream);
+            lPngs[j] := Copy(lStream.Bytes, 0, lStream.Size);
+          finally
+            lStream.Free;
+          end;
+        end;
+        lImage.Pngs := lPngs;
+        lImage.ListIndex := i;
+        lImage.Name := lList.Images[i].Name;
+        lKnown.Add(lImage);
+      end;
 
       for var c in lGroup.Members do
         if not lActions.Contains(c.fAction) then
@@ -4776,8 +4830,8 @@ begin
                 end));
               for var s := 0 to lVariant[0].fNumGlyphs - 1 do
               begin
-                // one collection item per state, with one source per glyph size (smallest first)
-                lName := UniqueItemName(lAction.Name + cGlyphStateSuffixes[s]);
+                // one image per state, with one source per glyph size (smallest first)
+                lPngs := nil;
                 for lSize in lSizes do
                 begin
                   lSource := nil;
@@ -4792,26 +4846,38 @@ begin
                   finally
                     lRef.Free;
                   end;
-                  lStream := TBytesStream.Create(lPng);
-                  try
-                    lNewItems.Add(lName, lStream);
-                  finally
-                    lStream.Free;
-                  end;
+                  lPngs := lPngs + [lPng];
                 end;
-                lIndex := lGroup.OldItemCount + lNewItems.GetIndexByName(lName);
-                lListItems.Append(lItemIndent).Append('item').Append(aLineBreak)
-                  .Append(lItemIndent).Append('  CollectionIndex = ').Append(lIndex).Append(aLineBreak)
-                  .Append(lItemIndent).Append('  CollectionName = ').Append(QuotedStr(lName)).Append(aLineBreak)
-                  .Append(lItemIndent).Append('  Name = ').Append(QuotedStr(lName)).Append(aLineBreak)
-                  .Append(lItemIndent).Append('end').Append(aLineBreak);
+                if not FindKnownImage(lKnown, lPngs, lImage) then
+                begin
+                  lName := UniqueItemName(lAction.Name + cGlyphStateSuffixes[s]);
+                  for lPng in lPngs do
+                  begin
+                    lStream := TBytesStream.Create(lPng);
+                    try
+                      lNewItems.Add(lName, lStream);
+                    finally
+                      lStream.Free;
+                    end;
+                  end;
+                  lIndex := lGroup.OldItemCount + lNewItems.GetIndexByName(lName);
+                  lListItems.Append(lItemIndent).Append('item').Append(aLineBreak)
+                    .Append(lItemIndent).Append('  CollectionIndex = ').Append(lIndex).Append(aLineBreak)
+                    .Append(lItemIndent).Append('  CollectionName = ').Append(QuotedStr(lName)).Append(aLineBreak)
+                    .Append(lItemIndent).Append('  Name = ').Append(QuotedStr(lName)).Append(aLineBreak)
+                    .Append(lItemIndent).Append('end').Append(aLineBreak);
+                  lImage.Pngs := lPngs;
+                  lImage.ListIndex := lListCount;
+                  lImage.Name := lName;
+                  lKnown.Add(lImage);
+                  Inc(lListCount);
+                end;
                 for var c in lVariant do
                 begin
-                  c.fImageIndexes[s] := lListCount;
+                  c.fImageIndexes[s] := lImage.ListIndex;
                   if s = 0 then
-                    c.fTargetImageName := lName;
+                    c.fTargetImageName := lImage.Name;
                 end;
-                Inc(lListCount);
               end;
             finally
               lSizes.Free;
@@ -4859,6 +4925,7 @@ begin
         AppendCollectionItems(aDoc, lGroup.Images, 'Images', lText, aEdits, aLineBreak);
       end;
     finally
+      lKnown.Free;
       lListItems.Free;
       lActions.Free;
       lNewRoot.Free;
