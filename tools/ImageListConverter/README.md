@@ -1,0 +1,99 @@
+# ImageListConverter
+
+Console tool that makes the images of legacy Delphi VCL forms scale with the DPI. It rewrites text
+DFM/PAS pairs at design time:
+
+- `TImageList` becomes a `TImageCollection` plus a `TVirtualImageList` with the same component name.
+- With `--glyphs`, the `Glyph` bitmaps of `TBitBtn` and `TSpeedButton` move into one
+  `TImageCollection` + `TVirtualImageList` per form and symbol size; the button gets `Images` and
+  `ImageIndex` (plus the disabled, pressed and selected indexes).
+
+Every conversion is rendered and compared pixel by pixel with the original before anything is written.
+Without `--apply` the tool only reports what it would do.
+
+The conversion logic lives in the library unit `MaxLogic.Vcl.ImageListConverter.pas`. The full reference
+(skip rules, verification, limitations) is [readme.ImageListConverter.md](../../readme.ImageListConverter.md).
+This file covers building and running the tool.
+
+## Files
+
+| Path | Content |
+| --- | --- |
+| `tools\ImageListConverter\ImageListConverter.dpr` / `.dproj` | Console project (Win32, Common Controls 6 manifest). |
+| `tools\ImageListConverter\Win32\Release\ImageListConverter.exe` | Build output (ignored by Git). |
+| `MaxLogic.Vcl.ImageListConverter.pas` | Scanner, converter, verifier and report writer. |
+| `tests\unit\MaxLogic.Vcl.ImageListConverter.Tests.pas` | DUnitX tests, part of `tests\MaxLogic.Vcl.Tests.dproj`. |
+
+## Build
+
+Build `ImageListConverter.dproj` for Win32 Release, in the IDE or with DelphiAIKit:
+
+```
+DelphiAIKit.exe build --project "<MaxLogicFoundation>\tools\ImageListConverter\ImageListConverter.dproj" --delphi 23.0 --platform Win32 --config Release --ai
+```
+
+The exe must keep the Common Controls 6 manifest from the project; without it the tool refuses to run,
+because comctl32 v5 cannot hold 32-bit alpha images.
+
+## Typical run
+
+Start from a clean working copy so the diff shows only the conversion.
+
+1. Dry run with a report, over the whole application source (the code analysis needs every unit that
+   could touch a form):
+
+   ```
+   ImageListConverter --glyphs --report conv-report.md <app-source-folder>
+   ```
+
+2. Read the report: converted lists and buttons, skips with their reason key, notes about code uses.
+3. Review the code uses behind skips that look over-cautious. Convert a reviewed button with
+   `--force-glyph <Form>.<Button>` (repeatable); other reasons stay binding.
+4. Apply, keeping backups of the originals:
+
+   ```
+   ImageListConverter --glyphs --apply --backup --report conv-apply.md <app-source-folder>
+   ```
+
+5. If the report shows `list-conversion-pending`, run step 4 again: glyphs of a form are converted only
+   after its image lists.
+6. Review the diff, build the application with DFM validation, and look at the converted forms at
+   150 % and 200 % Windows scaling. Delete the `*.ilconv.bak` files when done.
+
+Limit a run with `--include <mask>` / `--exclude <mask>` (DFM file names, `;` separates masks), or skip
+image lists with `--no-imagelists` (only together with `--glyphs`).
+
+## Options
+
+| Option | Meaning |
+| --- | --- |
+| *(none)* | Dry run: scan, convert and verify in memory, write nothing. |
+| `--apply` | Write the converted DFM/PAS pairs (each pair all or nothing). |
+| `--backup` | With `--apply`: keep `<file>.ilconv.bak` copies. |
+| `--report <file>` | Write a report; `.json` gives JSON, any other extension Markdown. |
+| `--include <mask>` / `--exclude <mask>` | Only / never convert DFMs whose name matches. |
+| `--allow-unknown-refs` | Also convert lists referenced from unknown or third-party properties. |
+| `--glyphs` | Also convert `TBitBtn`/`TSpeedButton` glyphs. |
+| `--no-imagelists` | Leave `TImageList` alone; only with `--glyphs`. |
+| `--force-glyph <Form.Button>` | Convert a reviewed button despite code uses (`glyph-changed-in-code`, `passed-in-code`). |
+
+Exit codes: `0` no errors, `1` conversion or verification errors, `2` usage or fatal error.
+
+## Code that needs a button's picture
+
+Code must not read `Glyph` from a converted button; it is empty afterwards. When code needs the picture
+as a bitmap (for example `TAdvStringGrid.AddBitButton`, which only takes a `TBitmap`), call
+`THighDpiAdjuster.RenderButtonImage(Button, Bitmap, BackgroundColor)` from `MaxLogic.vcl.highDpi`. It renders
+the current image at the button's current scale, before and after a conversion, and the converter does
+not count that call as a blocking code use. Render again after a DPI change (`ScaleForPPI`,
+`DoAfterMonitorDpiChanged`).
+
+## Not handled (yet)
+
+- Buttons linked to an `Action` (the VCL copies the action's image index to the button), buttons that
+  already have `Images` or a `Kind`, and classes other than `TBitBtn`/`TSpeedButton`.
+- `TImage` pictures.
+- Binary DFMs and lists inherited through visual form inheritance.
+
+These stay legacy bitmaps; the runtime `THighDpiAdjuster` in `MaxLogic.vcl.highDpi.pas` can still scale
+them while they exist.

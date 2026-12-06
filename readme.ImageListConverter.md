@@ -37,7 +37,8 @@ Binary DFMs are reported as skipped. Exit codes: `0` no errors, `1` conversion o
 Recommended flow: run a dry run with `--report`, review the skipped lists and notes, then run `--apply
 --backup` on a clean working copy and review the diff.
 
-Build `tools\ImageListConverter\ImageListConverter.dproj` (Win32). The project links the Common Controls 6
+Build `tools\ImageListConverter\ImageListConverter.dproj` (Win32); build command and a step-by-step run are in
+[tools/ImageListConverter/README.md](tools/ImageListConverter/README.md). The project links the Common Controls 6
 manifest; the converter refuses to run without it, because comctl32 v5 cannot hold 32-bit alpha images.
 
 ## What a conversion changes
