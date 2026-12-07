@@ -135,13 +135,13 @@ set "HAS_ERRORS="
 if exist "%ERRLOG%" for %%A in ("%ERRLOG%") do if %%~zA GTR 0 set "HAS_ERRORS=1"
 
 if not defined HAS_ERRORS if not "%RC%"=="0" (
-  for /f %%E in ('findstr /I /C:": error " /C:": fatal " "%OUTLOG%" ^| find /c /v ""') do set "ERRCOUNT=%%E"
+  for /f %%E in ('findstr /I /C:": error " /C:": fatal " "%OUTLOG%" ^| %SystemRoot%\System32\find.exe /c /v ""') do set "ERRCOUNT=%%E"
   if not "!ERRCOUNT!"=="0" set "HAS_ERRORS=1"
 )
 
 if defined HAS_ERRORS (
   if exist "%ERRLOG%" (
-    if "!ERRCOUNT!"=="0" for /f %%E in ('type "%ERRLOG%" ^| find /c /v ""') do set "ERRCOUNT=%%E"
+    if "!ERRCOUNT!"=="0" for /f %%E in ('type "%ERRLOG%" ^| %SystemRoot%\System32\find.exe /c /v ""') do set "ERRCOUNT=%%E"
     echo(
     call :print_elapsed
     echo Build FAILED. Errors: !ERRCOUNT!
@@ -161,11 +161,11 @@ set "WARNCOUNT=0"
 set "HINTCOUNT=0"
 
 for /f %%H in ('
-  findstr /I /C:": hint " /C:" hint warning " "%OUTLOG%" ^| find /c /v ""
+  findstr /I /C:": hint " /C:" hint warning " "%OUTLOG%" ^| %SystemRoot%\System32\find.exe /c /v ""
 ') do set "HINTCOUNT=%%H"
 
 for /f %%W in ('
-  findstr /I /C:": warning " "%OUTLOG%" ^| findstr /I /V /C:" hint warning " ^| find /c /v ""
+  findstr /I /C:": warning " "%OUTLOG%" ^| findstr /I /V /C:" hint warning " ^| %SystemRoot%\System32\find.exe /c /v ""
 ') do set "WARNCOUNT=%%W"
 
 if defined SHOW_WARN_ON_SUCCESS (
