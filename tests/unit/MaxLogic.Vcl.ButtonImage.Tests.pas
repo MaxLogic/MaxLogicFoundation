@@ -36,7 +36,8 @@ const
   cGlyphMask = clFuchsia;
   cGlyphColor = $1464C8;
   cSecondColor = clLime;
-  cBackground = clWhite;
+  // neither white nor black, so a hard-coded background fails the tests
+  cBackground = $00B4C8DC;
 
 // a 16x16 sub-glyph: a filled square from 4 to 11 on the mask colour; with two sub-glyphs the
 // second one is filled with cSecondColor
@@ -67,8 +68,8 @@ begin
       Format('%s: expected %.6x, got %.6x', [aMessage, lExpected, lActual]));
 end;
 
-// a 16x16 PNG with alpha: transparent, a cGlyphColor square from 4 to 11
-procedure AddSymbol(aCollection: TImageCollection);
+// a 16x16 PNG with alpha: transparent, an aColor square from 4 to 11
+procedure AddSymbol(aCollection: TImageCollection; const aName: string; aColor: TColor);
 var
   lPng: TPngImage;
   lStream: TMemoryStream;
@@ -84,9 +85,9 @@ begin
       lLine := lPng.Scanline[y];
       for x := 0 to 15 do
       begin
-        lLine[x].rgbtRed := GetRValue(cGlyphColor);
-        lLine[x].rgbtGreen := GetGValue(cGlyphColor);
-        lLine[x].rgbtBlue := GetBValue(cGlyphColor);
+        lLine[x].rgbtRed := GetRValue(aColor);
+        lLine[x].rgbtGreen := GetGValue(aColor);
+        lLine[x].rgbtBlue := GetBValue(aColor);
         if (x >= 4) and (x < 12) and (y >= 4) and (y < 12) then
           lPng.AlphaScanline[y][x] := 255
         else
@@ -96,7 +97,7 @@ begin
     lPng.SaveToStream(lStream);
     lStream.Position := 0;
     lItem := aCollection.Images.Add;
-    lItem.Name := 'symbol';
+    lItem.Name := aName;
     lItem.SourceImages.Add.Image.LoadFromStream(lStream);
   finally
     lStream.Free;
@@ -129,15 +130,18 @@ begin
   lForm.Scaled := True;
   lForm.PixelsPerInch := 96;
   lCollection := TImageCollection.Create(lForm);
-  AddSymbol(lCollection);
+  // the button shows the second image; the first one has another colour
+  AddSymbol(lCollection, 'other', cSecondColor);
+  AddSymbol(lCollection, 'symbol', cGlyphColor);
   lList := TVirtualImageList.Create(lForm);
   lList.SetSize(16, 16);
   lList.ImageCollection := lCollection;
+  lList.Add('other', 'other');
   lList.Add('symbol', 'symbol');
   lButton := TBitBtn.Create(lForm);
   lButton.Parent := lForm;
   lButton.Images := lList;
-  lButton.ImageIndex := 0;
+  lButton.ImageIndex := 1;
   lForm.ScaleForPPI(192);
 
   Assert.IsTrue(RenderButtonImage(lButton, lBitmap, cBackground));
