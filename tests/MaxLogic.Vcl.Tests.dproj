@@ -203,6 +203,8 @@
         <DCCReference Include="unit\MaxLogic.Vcl.ImageListConverter.Tests.pas"/>
         <DCCReference Include="..\MaxLogic.Vcl.UiScale.pas"/>
         <DCCReference Include="unit\MaxLogic.Vcl.UiScale.Tests.pas"/>
+        <DCCReference Include="..\MaxLogic.Vcl.ImageCollectionTools.pas"/>
+        <DCCReference Include="unit\MaxLogic.Vcl.ImageCollectionTools.Tests.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
             <DependentOn>..\MaxLogicDefault.optset</DependentOn>
