@@ -23,6 +23,9 @@ type
     function SnapshotFolder: TStringList;
     function RunGlyphConverter(aApply: Boolean; aConvertLists: Boolean = False): TImageListConverter;
     function DfmText(aResult: TImageListFileResult): string;
+    function ImageDir: string;
+    procedure WriteImageForm(const aBlocks, aMembers, aImplementation: string);
+    function RunImageConverter(aApply: Boolean; const aForced: TArray<string> = nil): TImageListConverter;
   public
     [Setup]
     procedure Setup;
@@ -93,15 +96,51 @@ type
     procedure ActionImageSetInCodeIsSkipped;
     [Test]
     procedure ExistingTwinIsReusedOnlyWhenItFitsOneList;
+    [Test]
+    procedure TransparentBitmapKeyColourBecomesAlpha;
+    [Test]
+    procedure PngPictureKeepsItsAlpha;
+    [Test]
+    procedure PngGammaIsAppliedLikeTheImage;
+    [Test]
+    procedure JpegPictureStaysOpaque;
+    [Test]
+    procedure JvGifTransparentIndexBecomesAlpha;
+    [Test]
+    procedure AutoSizeImageGetsThePictureBounds;
+    [Test]
+    procedure CenteredImageKeepsCenter;
+    [Test]
+    procedure StretchedImageIsNotACandidate;
+    [Test]
+    procedure PictureUsedInCodeIsSkipped;
+    [Test]
+    procedure HarmlessCodeUseStillConverts;
+    [Test]
+    procedure ForcedImageConvertsDespiteCodeUse;
+    [Test]
+    procedure EventSenderCastIsSkipped;
+    [Test]
+    procedure UnsupportedImagePropertyIsSkipped;
+    [Test]
+    procedure ProportionalShrinkIsSkipped;
+    [Test]
+    procedure AnimatedGifIsSkipped;
+    [Test]
+    procedure RedeclaredTFormDoesNotHideTheVclBase;
+    [Test]
+    procedure ImagePasFieldAndUsesAreUpdated;
+    [Test]
+    procedure SecondImageRunChangesNothing;
   end;
 
 implementation
 
 uses
-  System.IOUtils, System.Math, System.StrUtils,
+  System.IOUtils, System.Math, System.StrUtils, System.ZLib,
   Winapi.Windows,
-  Vcl.ActnList, Vcl.Buttons, Vcl.Controls, Vcl.Forms, Vcl.Graphics, Vcl.ImageCollection, Vcl.Imaging.pngimage,
-  Vcl.VirtualImageList;
+  Vcl.ActnList, Vcl.Buttons, Vcl.Controls, Vcl.Forms, Vcl.Graphics, Vcl.ImageCollection, Vcl.Imaging.GIFImg,
+  Vcl.Imaging.jpeg, Vcl.Imaging.pngimage, Vcl.VirtualImageList;
 
 const
   cFixtureFolder = 'fixtures\ImageListConverter';
@@ -1672,6 +1711,693 @@ begin
   end;
   Assert.AreEqual(ExtractObjectBlock(lText, 'ActImages24'), ExtractObjectBlock(TFile.ReadAllText(
     WorkFile('GlyphActionForm.dfm')), 'ActImages24'));
+end;
+
+{ TImage pictures }
+
+type
+  TGraphicDataAccess = class(TGraphic);
+
+const
+  cMagenta = TColor($FF00FF);
+
+function GraphicData(aGraphic: TGraphic): TBytes;
+var
+  lStream: TBytesStream;
+begin
+  // what TPicture.WriteData stores after the class name
+  lStream := TBytesStream.Create;
+  try
+    TGraphicDataAccess(aGraphic).WriteData(lStream);
+    Result := Copy(lStream.Bytes, 0, lStream.Size);
+  finally
+    lStream.Free;
+  end;
+end;
+
+function JvGifData(aGif: TGIFImage): TBytes;
+var
+  lStream: TBytesStream;
+  lSize: Integer;
+begin
+  // JvGIF.pas, TJvGIFImage.WriteData: an Int32 size, then the GIF file
+  lStream := TBytesStream.Create;
+  try
+    aGif.SaveToStream(lStream);
+    lSize := lStream.Size;
+    SetLength(Result, SizeOf(lSize) + lSize);
+    Move(lSize, Result[0], SizeOf(lSize));
+    Move(lStream.Bytes[0], Result[SizeOf(lSize)], lSize);
+  finally
+    lStream.Free;
+  end;
+end;
+
+function PictureDataLines(const aClassName: string; const aPayload: TBytes): string;
+var
+  lData: TBytes;
+  lHex: string;
+  lPos: Integer;
+begin
+  lData := TBytes.Create(Length(aClassName)) + TEncoding.ASCII.GetBytes(aClassName) + aPayload;
+  lHex := '';
+  for var b in lData do
+    lHex := lHex + IntToHex(b, 2);
+  Result := '    Picture.Data = {' + sLineBreak;
+  lPos := 1;
+  while lPos <= Length(lHex) do
+  begin
+    Result := Result + '      ' + Copy(lHex, lPos, 64);
+    Inc(lPos, 64);
+    if lPos > Length(lHex) then
+      Result := Result + '}';
+    Result := Result + sLineBreak;
+  end;
+end;
+
+function ImageBlock(const aName, aExtra, aPicture: string; aWidth: Integer = 40; aHeight: Integer = 30): string;
+begin
+  Result := '  object ' + aName + ': TImage' + sLineBreak + '    Left = 8' + sLineBreak + '    Top = 8' + sLineBreak +
+    '    Width = ' + IntToStr(aWidth) + sLineBreak + '    Height = ' + IntToStr(aHeight) + sLineBreak + aExtra +
+    aPicture + '  end' + sLineBreak;
+end;
+
+function NewBitmap(aWidth, aHeight: Integer; aBackground: TColor): TBitmap;
+begin
+  // a red square on the background; the bottom-left pixel is the background (the colour key of tmAuto)
+  Result := TBitmap.Create;
+  Result.PixelFormat := pf24bit;
+  Result.SetSize(aWidth, aHeight);
+  Result.Canvas.Brush.Color := aBackground;
+  Result.Canvas.FillRect(Rect(0, 0, aWidth, aHeight));
+  Result.Canvas.Brush.Color := clRed;
+  Result.Canvas.FillRect(Rect(aWidth div 4, aHeight div 4, aWidth - aWidth div 4, aHeight - aHeight div 4));
+end;
+
+function BitmapPicture(aWidth, aHeight: Integer; aBackground: TColor = cMagenta): string;
+var
+  lBitmap: TBitmap;
+begin
+  lBitmap := NewBitmap(aWidth, aHeight, aBackground);
+  try
+    Result := PictureDataLines('TBitmap', GraphicData(lBitmap));
+  finally
+    lBitmap.Free;
+  end;
+end;
+
+function ImagePng(aResult: TImageListFileResult): TPngImage;
+var
+  lCollection: TImageCollection;
+  lText, lBlock: string;
+  lStart: Integer;
+  lLines: TStringList;
+begin
+  // the collection block of the converted form, loaded through the streaming system
+  lText := TEncoding.UTF8.GetString(aResult.NewDfmBytes);
+  lLines := TStringList.Create;
+  try
+    lLines.Text := lText;
+    lStart := -1;
+    for var i := 0 to lLines.Count - 1 do
+      if StartsText('object ImgFormImages: TImageCollection', TrimLeft(lLines[i])) then
+        lStart := i;
+    if lStart < 0 then
+      raise Exception.Create('no image collection in the converted DFM');
+    lBlock := '';
+    for var i := lStart to lLines.Count - 1 do
+    begin
+      lBlock := lBlock + TrimLeft(lLines[i]) + sLineBreak;
+      if lLines[i] = '  end' then
+        Break;
+    end;
+  finally
+    lLines.Free;
+  end;
+  lCollection := LoadCollectionFromBlock(lBlock);
+  try
+    Result := LoadPng(lCollection, 0);
+  finally
+    lCollection.Free;
+  end;
+end;
+
+function TImageListConverterTests.ImageDir: string;
+begin
+  Result := TPath.Combine(fWorkDir, 'Images');
+end;
+
+procedure TImageListConverterTests.WriteImageForm(const aBlocks, aMembers, aImplementation: string);
+const
+  cPas = 'unit ImgForm;'#13#10#13#10'interface'#13#10#13#10'uses'#13#10 +
+    '  System.Classes, System.Types, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Graphics;'#13#10#13#10'type'#13#10 +
+    '  TImgForm = class(TForm)'#13#10'%s  private'#13#10'  public'#13#10'  end;'#13#10#13#10'var'#13#10 +
+    '  ImgForm: TImgForm;'#13#10#13#10'implementation'#13#10#13#10'{$R *.dfm}'#13#10#13#10'%s'#13#10'end.'#13#10;
+begin
+  TDirectory.CreateDirectory(ImageDir);
+  TFile.WriteAllBytes(TPath.Combine(ImageDir, 'ImgForm.dfm'), TEncoding.ASCII.GetBytes(
+    'object ImgForm: TImgForm'#13#10'  Left = 0'#13#10'  Top = 0'#13#10'  Caption = ''ImgForm'''#13#10 +
+    '  ClientHeight = 200'#13#10'  ClientWidth = 300'#13#10'  Color = clBtnFace'#13#10 + aBlocks + 'end'#13#10));
+  TFile.WriteAllBytes(TPath.Combine(ImageDir, 'ImgForm.pas'), TEncoding.ASCII.GetBytes(Format(cPas,
+    [aMembers, aImplementation])));
+end;
+
+function TImageListConverterTests.RunImageConverter(aApply: Boolean;
+  const aForced: TArray<string>): TImageListConverter;
+var
+  lOptions: TImageListConverterOptions;
+begin
+  lOptions := TImageListConverterOptions.Default;
+  lOptions.Apply := aApply;
+  lOptions.ConvertImageLists := False;
+  lOptions.ConvertImages := True;
+  lOptions.ForceImages := aForced;
+  Result := TImageListConverter.Create(lOptions);
+  try
+    Result.AddInput(ImageDir);
+    Result.Execute;
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+procedure AssertImageConverted(aResult: TImageListFileResult; const aName: string);
+var
+  lFinding: TImageListFinding;
+begin
+  lFinding := FindFindingIn(aResult, aName);
+  Assert.IsTrue(lFinding.IsImage, aName);
+  Assert.AreEqual(icsConverted, lFinding.Status, aName + ': ' + lFinding.ErrorMessage + ' ' + lFinding.Details.Text);
+  Assert.IsTrue((lFinding.MaxPixelDiff >= 0) and (lFinding.MaxPixelDiff <= 1), aName + ': max pixel difference ' +
+    IntToStr(lFinding.MaxPixelDiff));
+end;
+
+procedure AssertImageSkipped(aResult: TImageListFileResult; const aName: string; aReason: TImageListSkipReason);
+var
+  lFinding: TImageListFinding;
+begin
+  lFinding := FindFindingIn(aResult, aName);
+  Assert.AreEqual(icsSkipped, lFinding.Status, aName + ': ' + lFinding.Details.Text);
+  Assert.IsTrue(aReason in lFinding.SkipReasons, aName + ': ' + lFinding.Details.Text);
+end;
+
+procedure TImageListConverterTests.TransparentBitmapKeyColourBecomesAlpha;
+var
+  lConverter: TImageListConverter;
+  lResult: TImageListFileResult;
+  lPng: TPngImage;
+begin
+  WriteImageForm(ImageBlock('imgA', '    Transparent = True' + sLineBreak, BitmapPicture(16, 16)),
+    '    imgA: TImage;'#13#10, '');
+  lConverter := RunImageConverter(True);
+  try
+    lResult := FindFileResult(lConverter, 'ImgForm.dfm');
+    Assert.AreEqual(ifsWritten, lResult.Status, lResult.ErrorMessage);
+    AssertImageConverted(lResult, 'imgA');
+    lPng := ImagePng(lResult);
+    try
+      Assert.AreEqual(Integer(COLOR_RGBALPHA), Integer(lPng.Header.ColorType));
+      for var y := 0 to 15 do
+        for var x := 0 to 15 do
+          if (x in [4 .. 11]) and (y in [4 .. 11]) then
+          begin
+            Assert.AreEqual(255, Integer(lPng.AlphaScanline[y]^[x]), Format('alpha (%d,%d)', [x, y]));
+            Assert.AreEqual(Integer(clRed), Integer(lPng.Pixels[x, y]), Format('colour (%d,%d)', [x, y]));
+          end else
+            Assert.AreEqual(0, Integer(lPng.AlphaScanline[y]^[x]), Format('magenta key (%d,%d)', [x, y]));
+    finally
+      lPng.Free;
+    end;
+  finally
+    lConverter.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.PngPictureKeepsItsAlpha;
+var
+  lSource, lPng: TPngImage;
+  lConverter: TImageListConverter;
+  lResult: TImageListFileResult;
+  lPicture: string;
+  lRow: PRGBTriple;
+begin
+  lSource := TPngImage.CreateBlank(COLOR_RGBALPHA, 8, 8, 8);
+  try
+    for var y := 0 to 7 do
+    begin
+      lRow := lSource.Scanline[y];
+      for var x := 0 to 7 do
+      begin
+        lRow^.rgbtBlue := 200;
+        lRow^.rgbtGreen := 40 + x * 20;
+        lRow^.rgbtRed := 20;
+        lSource.AlphaScanline[y]^[x] := cAlphas[(x + y) mod 8];
+        Inc(lRow);
+      end;
+    end;
+    lPicture := PictureDataLines('TPngImage', GraphicData(lSource));
+  finally
+    lSource.Free;
+  end;
+  WriteImageForm(ImageBlock('imgPng', '', lPicture), '    imgPng: TImage;'#13#10, '');
+  lConverter := RunImageConverter(True);
+  try
+    lResult := FindFileResult(lConverter, 'ImgForm.dfm');
+    AssertImageConverted(lResult, 'imgPng');
+    lPng := ImagePng(lResult);
+    try
+      Assert.AreEqual(Integer(COLOR_RGBALPHA), Integer(lPng.Header.ColorType));
+      for var y := 0 to 7 do
+        for var x := 0 to 7 do
+          Assert.AreEqual(Integer(cAlphas[(x + y) mod 8]), Integer(lPng.AlphaScanline[y]^[x]),
+            Format('alpha (%d,%d)', [x, y]));
+    finally
+      lPng.Free;
+    end;
+  finally
+    lConverter.Free;
+  end;
+end;
+
+function WithGammaChunk(const aPng: TBytes; aGamma: Cardinal): TBytes;
+var
+  lChunk: TBytes;
+  lCrc: Cardinal;
+begin
+  // a gAMA chunk right after IHDR (signature 8 bytes + IHDR 25 bytes)
+  lChunk := TBytes.Create(0, 0, 0, 4, Ord('g'), Ord('A'), Ord('M'), Ord('A'), Byte(aGamma shr 24),
+    Byte(aGamma shr 16), Byte(aGamma shr 8), Byte(aGamma));
+  lCrc := System.ZLib.crc32(0, @lChunk[4], 8);
+  lChunk := lChunk + TBytes.Create(Byte(lCrc shr 24), Byte(lCrc shr 16), Byte(lCrc shr 8), Byte(lCrc));
+  Result := Copy(aPng, 0, 33) + lChunk + Copy(aPng, 33, MaxInt);
+end;
+
+procedure TImageListConverterTests.PngGammaIsAppliedLikeTheImage;
+var
+  lSource, lDecoded, lPng: TPngImage;
+  lConverter: TImageListConverter;
+  lResult: TImageListFileResult;
+  lData: TBytes;
+  lStream: TBytesStream;
+  lRow: PRGBTriple;
+begin
+  // TPngImage applies gAMA while decoding, WIC does not: the collection must get the colours the TImage shows
+  lSource := TPngImage.CreateBlank(COLOR_RGBALPHA, 8, 8, 8);
+  try
+    for var y := 0 to 7 do
+    begin
+      lRow := lSource.Scanline[y];
+      for var x := 0 to 7 do
+      begin
+        lRow^.rgbtBlue := 128;
+        lRow^.rgbtGreen := 118;
+        lRow^.rgbtRed := 100;
+        lSource.AlphaScanline[y]^[x] := IfThen(x < 4, 255, 128);
+        Inc(lRow);
+      end;
+    end;
+    lData := WithGammaChunk(GraphicData(lSource), 55556);
+  finally
+    lSource.Free;
+  end;
+  lDecoded := TPngImage.Create;
+  lStream := TBytesStream.Create(lData);
+  try
+    lDecoded.LoadFromStream(lStream);
+    Assert.AreNotEqual(Integer(RGB(100, 118, 128)), Integer(lDecoded.Pixels[0, 0]), 'the gamma changes the colour');
+    WriteImageForm(ImageBlock('imgGamma', '', PictureDataLines('TPngImage', lData)), '    imgGamma: TImage;'#13#10,
+      '');
+    lConverter := RunImageConverter(True);
+    try
+      lResult := FindFileResult(lConverter, 'ImgForm.dfm');
+      AssertImageConverted(lResult, 'imgGamma');
+      lPng := ImagePng(lResult);
+      try
+        Assert.AreEqual(Integer(lDecoded.Pixels[0, 0]), Integer(lPng.Pixels[0, 0]));
+        Assert.AreEqual(128, Integer(lPng.AlphaScanline[0]^[5]));
+      finally
+        lPng.Free;
+      end;
+    finally
+      lConverter.Free;
+    end;
+  finally
+    lStream.Free;
+    lDecoded.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.JpegPictureStaysOpaque;
+var
+  lBitmap: TBitmap;
+  lJpeg: TJPEGImage;
+  lPicture: string;
+  lConverter: TImageListConverter;
+  lResult: TImageListFileResult;
+  lPng: TPngImage;
+begin
+  lBitmap := NewBitmap(16, 16, clWhite);
+  lJpeg := TJPEGImage.Create;
+  try
+    lJpeg.Assign(lBitmap);
+    // the compressed data is what TJPEGImage.WriteData stores
+    lJpeg.Compress;
+    lPicture := PictureDataLines('TJPEGImage', GraphicData(lJpeg));
+  finally
+    lJpeg.Free;
+    lBitmap.Free;
+  end;
+  // Transparent = True does not make a JPEG transparent
+  WriteImageForm(ImageBlock('imgJpeg', '    Transparent = True' + sLineBreak, lPicture), '    imgJpeg: TImage;'#13#10,
+    '');
+  lConverter := RunImageConverter(True);
+  try
+    lResult := FindFileResult(lConverter, 'ImgForm.dfm');
+    AssertImageConverted(lResult, 'imgJpeg');
+    lPng := ImagePng(lResult);
+    try
+      Assert.AreEqual(Integer(COLOR_RGB), Integer(lPng.Header.ColorType), 'an opaque picture has no alpha channel');
+    finally
+      lPng.Free;
+    end;
+  finally
+    lConverter.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.JvGifTransparentIndexBecomesAlpha;
+var
+  lBitmap: TBitmap;
+  lGif: TGIFImage;
+  lPicture: string;
+  lConverter: TImageListConverter;
+  lResult: TImageListFileResult;
+  lPng: TPngImage;
+begin
+  lBitmap := NewBitmap(16, 16, cMagenta);
+  lGif := TGIFImage.Create;
+  try
+    lBitmap.Transparent := True;
+    lGif.Assign(lBitmap);
+    Assert.IsTrue(lGif.Images[0].Transparent, 'the test GIF has a transparent index');
+    lPicture := PictureDataLines('TJvGIFImage', JvGifData(lGif));
+  finally
+    lGif.Free;
+    lBitmap.Free;
+  end;
+  WriteImageForm(ImageBlock('imgGif', '    Transparent = True' + sLineBreak, lPicture), '    imgGif: TImage;'#13#10,
+    '');
+  lConverter := RunImageConverter(True);
+  try
+    lResult := FindFileResult(lConverter, 'ImgForm.dfm');
+    AssertImageConverted(lResult, 'imgGif');
+    Assert.AreEqual('TJvGIFImage', FindFindingIn(lResult, 'imgGif').ColorDepth);
+    lPng := ImagePng(lResult);
+    try
+      Assert.AreEqual(Integer(COLOR_RGBALPHA), Integer(lPng.Header.ColorType));
+      Assert.AreEqual(0, Integer(lPng.AlphaScanline[0]^[0]), 'transparent index');
+      Assert.AreEqual(255, Integer(lPng.AlphaScanline[8]^[8]), 'red square');
+      Assert.AreEqual(Integer(clRed), Integer(lPng.Pixels[8, 8]));
+    finally
+      lPng.Free;
+    end;
+  finally
+    lConverter.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.AutoSizeImageGetsThePictureBounds;
+var
+  lConverter: TImageListConverter;
+  lResult: TImageListFileResult;
+  lBlock: string;
+begin
+  WriteImageForm(ImageBlock('imgAuto', '    AutoSize = True' + sLineBreak, BitmapPicture(16, 12, clWhite), 100, 90),
+    '    imgAuto: TImage;'#13#10, '');
+  lConverter := RunImageConverter(True);
+  try
+    lResult := FindFileResult(lConverter, 'ImgForm.dfm');
+    AssertImageConverted(lResult, 'imgAuto');
+    lBlock := ExtractObjectBlock(DfmText(lResult), 'imgAuto');
+    Assert.Contains(lBlock, 'object imgAuto: TVirtualImage');
+    Assert.Contains(lBlock, 'Width = 16');
+    Assert.Contains(lBlock, 'Height = 12');
+    Assert.DoesNotContain(lBlock, 'AutoSize');
+    Assert.DoesNotContain(lBlock, 'Width = 100');
+    Assert.Contains(FindFindingIn(lResult, 'imgAuto').Notes.Text, 'AutoSize: Width 100 becomes the picture width 16');
+  finally
+    lConverter.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.CenteredImageKeepsCenter;
+var
+  lConverter: TImageListConverter;
+  lResult: TImageListFileResult;
+  lBlock: string;
+begin
+  WriteImageForm(ImageBlock('imgCenter', '    Center = True' + sLineBreak, BitmapPicture(16, 16, clWhite), 60, 50),
+    '    imgCenter: TImage;'#13#10, '');
+  lConverter := RunImageConverter(True);
+  try
+    lResult := FindFileResult(lConverter, 'ImgForm.dfm');
+    AssertImageConverted(lResult, 'imgCenter');
+    lBlock := ExtractObjectBlock(DfmText(lResult), 'imgCenter');
+    Assert.Contains(lBlock, 'Center = True');
+    Assert.Contains(lBlock, 'Width = 60');
+    Assert.Contains(lBlock, 'Height = 50');
+    Assert.Contains(lBlock, 'ImageCollection = ImgFormImages');
+  finally
+    lConverter.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.StretchedImageIsNotACandidate;
+var
+  lConverter: TImageListConverter;
+  lFinding: TImageListFinding;
+begin
+  WriteImageForm(ImageBlock('imgStretch', '    Stretch = True' + sLineBreak, BitmapPicture(16, 16)),
+    '    imgStretch: TImage;'#13#10, '');
+  lConverter := RunImageConverter(True);
+  try
+    lFinding := FindFinding(lConverter, 'imgStretch');
+    Assert.AreEqual(icsNotConverted, lFinding.Status);
+    Assert.AreNotEqual(ifsWritten, FindFileResult(lConverter, 'ImgForm.dfm').Status);
+  finally
+    lConverter.Free;
+  end;
+end;
+
+const
+  cPictureCode = 'procedure TImgForm.FormCreate(Sender: TObject);'#13#10'begin'#13#10 +
+    '  imgA.Picture.Assign(nil);'#13#10'end;'#13#10;
+  cPictureMembers = '    imgA: TImage;'#13#10'    procedure FormCreate(Sender: TObject);'#13#10;
+
+procedure TImageListConverterTests.PictureUsedInCodeIsSkipped;
+var
+  lConverter: TImageListConverter;
+begin
+  WriteImageForm(ImageBlock('imgA', '', BitmapPicture(16, 16)), cPictureMembers, cPictureCode);
+  lConverter := RunImageConverter(False);
+  try
+    AssertImageSkipped(FindFileResult(lConverter, 'ImgForm.dfm'), 'imgA', isrImageInCode);
+    Assert.Contains(FindFinding(lConverter, 'imgA').Details.Text, 'imgA.Picture');
+  finally
+    lConverter.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.HarmlessCodeUseStillConverts;
+var
+  lConverter: TImageListConverter;
+begin
+  WriteImageForm(ImageBlock('imgA', '', BitmapPicture(16, 16)), cPictureMembers,
+    'procedure TImgForm.FormCreate(Sender: TObject);'#13#10'begin'#13#10'  imgA.Visible := False;'#13#10 +
+    '  imgA.Hint := ''x'';'#13#10'  imgA.SetBounds(1, 2, 3, 4);'#13#10'end;'#13#10);
+  lConverter := RunImageConverter(True);
+  try
+    AssertImageConverted(FindFileResult(lConverter, 'ImgForm.dfm'), 'imgA');
+  finally
+    lConverter.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.ForcedImageConvertsDespiteCodeUse;
+var
+  lConverter: TImageListConverter;
+begin
+  WriteImageForm(ImageBlock('imgA', '', BitmapPicture(16, 16)), cPictureMembers, cPictureCode);
+  lConverter := RunImageConverter(True, ['imgform.IMGA']);
+  try
+    AssertImageConverted(FindFileResult(lConverter, 'ImgForm.dfm'), 'imgA');
+    Assert.Contains(FindFinding(lConverter, 'imgA').Notes.Text, 'imgA.Picture');
+  finally
+    lConverter.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.EventSenderCastIsSkipped;
+var
+  lConverter: TImageListConverter;
+begin
+  WriteImageForm(ImageBlock('imgA', '    OnClick = imgAClick' + sLineBreak, BitmapPicture(16, 16)),
+    '    imgA: TImage;'#13#10'    procedure imgAClick(Sender: TObject);'#13#10,
+    'procedure TImgForm.imgAClick(Sender: TObject);'#13#10'begin'#13#10 +
+    '  TImage(Sender).Picture.Assign(nil);'#13#10'end;'#13#10);
+  lConverter := RunImageConverter(False);
+  try
+    AssertImageSkipped(FindFileResult(lConverter, 'ImgForm.dfm'), 'imgA', isrEventSenderCast);
+  finally
+    lConverter.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.UnsupportedImagePropertyIsSkipped;
+var
+  lConverter: TImageListConverter;
+begin
+  // TVirtualImage has no OnProgress. CustomHint is published by TControl and therefore kept.
+  WriteImageForm(ImageBlock('imgA', '    OnProgress = imgAProgress' + sLineBreak, BitmapPicture(16, 16)),
+    '    imgA: TImage;'#13#10'    procedure imgAProgress(Sender: TObject; Stage: TProgressStage; ' +
+    'PercentDone: Byte; RedrawNow: Boolean; const R: TRect; const Msg: string);'#13#10,
+    'procedure TImgForm.imgAProgress(Sender: TObject; Stage: TProgressStage; PercentDone: Byte; ' +
+    'RedrawNow: Boolean; const R: TRect; const Msg: string);'#13#10'begin'#13#10'end;'#13#10);
+  lConverter := RunImageConverter(False);
+  try
+    AssertImageSkipped(FindFileResult(lConverter, 'ImgForm.dfm'), 'imgA', isrUnsupportedProperty);
+    Assert.Contains(FindFinding(lConverter, 'imgA').Details.Text, 'OnProgress');
+  finally
+    lConverter.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.ProportionalShrinkIsSkipped;
+var
+  lConverter: TImageListConverter;
+begin
+  WriteImageForm(ImageBlock('imgA', '    Proportional = True' + sLineBreak, BitmapPicture(32, 32), 16, 16),
+    '    imgA: TImage;'#13#10, '');
+  lConverter := RunImageConverter(False);
+  try
+    AssertImageSkipped(FindFileResult(lConverter, 'ImgForm.dfm'), 'imgA', isrPictureShrunk);
+  finally
+    lConverter.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.AnimatedGifIsSkipped;
+var
+  lFirst, lSecond: TBitmap;
+  lGif: TGIFImage;
+  lPicture: string;
+  lConverter: TImageListConverter;
+begin
+  lFirst := NewBitmap(16, 16, clWhite);
+  lSecond := NewBitmap(16, 16, clBlue);
+  lGif := TGIFImage.Create;
+  try
+    lGif.Add(lFirst);
+    lGif.Add(lSecond);
+    lPicture := PictureDataLines('TGIFImage', GraphicData(lGif));
+  finally
+    lGif.Free;
+    lSecond.Free;
+    lFirst.Free;
+  end;
+  WriteImageForm(ImageBlock('imgAnim', '', lPicture), '    imgAnim: TImage;'#13#10, '');
+  lConverter := RunImageConverter(False);
+  try
+    AssertImageSkipped(FindFileResult(lConverter, 'ImgForm.dfm'), 'imgAnim', isrAnimatedPicture);
+  finally
+    lConverter.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.RedeclaredTFormDoesNotHideTheVclBase;
+var
+  lConverter: TImageListConverter;
+begin
+  // an unrelated form inherits a component of the same name; an obsolete unit redeclares TForm. The ancestry of the
+  // unrelated form ends at the VCL TForm, so it does not inherit imgA from TImgForm.
+  WriteImageForm(ImageBlock('imgA', '', BitmapPicture(16, 16)), '    imgA: TImage;'#13#10, '');
+  TFile.WriteAllBytes(TPath.Combine(ImageDir, 'OldForms.pas'), TEncoding.ASCII.GetBytes(
+    'unit OldForms;'#13#10#13#10'interface'#13#10#13#10'uses'#13#10'  Vcl.Controls;'#13#10#13#10'type'#13#10 +
+    '  TForm = class(TWinControl)'#13#10'  end;'#13#10#13#10'implementation'#13#10#13#10'end.'#13#10));
+  TFile.WriteAllBytes(TPath.Combine(ImageDir, 'OtherForm.pas'), TEncoding.ASCII.GetBytes(
+    'unit OtherForm;'#13#10#13#10'interface'#13#10#13#10'uses'#13#10'  Vcl.ExtCtrls, Vcl.Forms;'#13#10#13#10 +
+    'type'#13#10'  TOtherForm = class(TForm)'#13#10'    imgA: TImage;'#13#10'  end;'#13#10#13#10 +
+    'implementation'#13#10#13#10'{$R *.dfm}'#13#10#13#10'end.'#13#10));
+  TFile.WriteAllBytes(TPath.Combine(ImageDir, 'OtherForm.dfm'), TEncoding.ASCII.GetBytes(
+    'inherited OtherForm: TOtherForm'#13#10'  Caption = ''OtherForm'''#13#10 +
+    '  inherited imgA: TImage'#13#10'    Left = 20'#13#10'  end'#13#10'end'#13#10));
+  lConverter := RunImageConverter(False);
+  try
+    Assert.AreEqual(icsConvertible, FindFindingIn(FindFileResult(lConverter, 'ImgForm.dfm'), 'imgA').Status,
+      FindFindingIn(FindFileResult(lConverter, 'ImgForm.dfm'), 'imgA').Details.Text);
+  finally
+    lConverter.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.ImagePasFieldAndUsesAreUpdated;
+var
+  lConverter: TImageListConverter;
+  lResult: TImageListFileResult;
+  lPas, lDfm: string;
+begin
+  WriteImageForm(ImageBlock('imgA', '', BitmapPicture(16, 16)) + ImageBlock('imgB', '', BitmapPicture(16, 16)),
+    '    imgA: TImage;'#13#10'    imgB: TImage;'#13#10, '');
+  lConverter := RunImageConverter(True);
+  try
+    lResult := FindFileResult(lConverter, 'ImgForm.dfm');
+    Assert.AreEqual(ifsWritten, lResult.Status, lResult.ErrorMessage);
+    AssertImageConverted(lResult, 'imgA');
+    AssertImageConverted(lResult, 'imgB');
+    lPas := TFile.ReadAllText(TPath.Combine(ImageDir, 'ImgForm.pas'));
+    Assert.Contains(lPas, 'imgA: TVirtualImage;');
+    Assert.Contains(lPas, 'imgB: TVirtualImage;');
+    Assert.DoesNotContain(lPas, ': TImage;');
+    Assert.Contains(lPas, 'ImgFormImages: TImageCollection;');
+    Assert.IsTrue(Pos('ImgFormImages: TImageCollection;', lPas) < Pos('imgA: TVirtualImage;', lPas),
+      'the collection field opens the form class');
+    for var lUnit in TArray<string>.Create('Vcl.BaseImageCollection', 'Vcl.ImageCollection', 'Vcl.VirtualImage') do
+      Assert.Contains(lPas, lUnit);
+    // identical pictures are stored once and both images show that item
+    lDfm := TFile.ReadAllText(TPath.Combine(ImageDir, 'ImgForm.dfm'));
+    Assert.AreEqual(1, CountSubstrings(lDfm, 'SourceImages = <'), lDfm);
+    Assert.AreEqual(2, CountSubstrings(lDfm, 'ImageName = ''imgA'''), lDfm);
+  finally
+    lConverter.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.SecondImageRunChangesNothing;
+var
+  lConverter: TImageListConverter;
+  lBefore, lAfter: TBytes;
+begin
+  WriteImageForm(ImageBlock('imgA', '    Transparent = True' + sLineBreak, BitmapPicture(16, 16)),
+    '    imgA: TImage;'#13#10, '');
+  lConverter := RunImageConverter(True);
+  try
+    Assert.AreEqual(ifsWritten, FindFileResult(lConverter, 'ImgForm.dfm').Status);
+  finally
+    lConverter.Free;
+  end;
+  lBefore := TFile.ReadAllBytes(TPath.Combine(ImageDir, 'ImgForm.dfm')) +
+    TFile.ReadAllBytes(TPath.Combine(ImageDir, 'ImgForm.pas'));
+  lConverter := RunImageConverter(True);
+  try
+    Assert.AreNotEqual(ifsWritten, FindFileResult(lConverter, 'ImgForm.dfm').Status);
+  finally
+    lConverter.Free;
+  end;
+  lAfter := TFile.ReadAllBytes(TPath.Combine(ImageDir, 'ImgForm.dfm')) +
+    TFile.ReadAllBytes(TPath.Combine(ImageDir, 'ImgForm.pas'));
+  Assert.IsTrue((Length(lBefore) = Length(lAfter)) and CompareMem(@lBefore[0], @lAfter[0], Length(lBefore)),
+    'the second run changed the files');
 end;
 
 initialization
