@@ -18,14 +18,18 @@ type
     fDir: string;
     function MakePng(aWidth, aHeight: Integer; aColor: TAlphaColor; aOpaque: Boolean = False): TBytes;
     function CollectionText(const aName: string; const aItemNames: array of string;
-      const aPngs: array of TBytes): string;
-    function WriteDfm(const aFileName, aCollectionText: string): string;
-    function LoadCollectionFromDfm(const aFileName: string; aCollection: TImageCollection): Boolean;
+      const aPngs: array of TBytes; const aSecondSourceOfFirstItem: TBytes = nil): string;
+    function WriteDfm(const aFileName, aCollectionText: string; const aSecondCollectionText: string = '';
+      aEncoding: TEncoding = nil; const aLineBreak: string = #13#10; const aCaption: string = 'Test'): string;
+    function LoadCollectionFromDfm(const aFileName: string; aCollection: TImageCollection;
+      aIndex: Integer = 0): Boolean;
     function SourceBytes(aItem: TImageCollectionItem; aIndex: Integer): TBytes;
     function PixelAt(const aPng: TBytes; x, y: Integer): Cardinal;
     function WriteMapping(const aText: string): string;
-    procedure WriteSvgMaster(const aFileName: string);
+    procedure WriteSvgMaster(const aFileName: string; const aColor: string = '#ff0000');
     function ImportOptions(const aMapping: string; aApply: Boolean): TImageImportOptions;
+    function RunImport(const aOptions: TImageImportOptions; const aInput: string): TImageCollectionImporter;
+    procedure CheckKeepsEncodingAndLines(aEncoding: TEncoding; const aLineBreak: string);
   public
     [Setup]
     procedure Setup;
@@ -45,6 +49,28 @@ type
     procedure MissingItemNameIsReportedAndDfmStaysUnchanged;
     [Test]
     procedure MasterWithOtherAspectRatioIsRejected;
+    [Test]
+    procedure MisspelledRowBlocksEveryWrite;
+    [Test]
+    procedure HashOfTheLargerSourceSelectsTheItem;
+    [Test]
+    procedure RowsWithDifferentMastersForOneItemAreRejected;
+    [Test]
+    procedure SecondCollectionKeepsItsHeaderAndTheFirstStaysUnchanged;
+    [Test]
+    procedure VariantSelectsTheDarkMaster;
+    [Test]
+    procedure Utf8BomAndLfStayAsTheyWere;
+    [Test]
+    procedure AnsiTextWithUmlautsStaysAsItWas;
+    [Test]
+    procedure ClosingEndWithTrailingBlanksIsFound;
+    [Test]
+    procedure BlockWithoutEndIsReported;
+    [Test]
+    procedure CollectionWithEventHandlerIsReportedAndKept;
+    [Test]
+    procedure ReadOnlyDfmIsReportedAndNotCounted;
   end;
 
 implementation
@@ -104,7 +130,7 @@ end;
 
 // the DFM text of a collection with one source per item, as the IDE writes it
 function TImageCollectionTransferTests.CollectionText(const aName: string; const aItemNames: array of string;
-  const aPngs: array of TBytes): string;
+  const aPngs: array of TBytes; const aSecondSourceOfFirstItem: TBytes): string;
 var
   lCollection: TImageCollection;
   lItem: TImageCollectionItem;
@@ -126,6 +152,15 @@ begin
       finally
         lPngStream.Free;
       end;
+      if (i = 0) and (Length(aSecondSourceOfFirstItem) > 0) then
+      begin
+        lPngStream := TBytesStream.Create(aSecondSourceOfFirstItem);
+        try
+          lItem.SourceImages.Add.Image.LoadFromStream(lPngStream);
+        finally
+          lPngStream.Free;
+        end;
+      end;
     end;
     lBinary.WriteComponent(lCollection);
     lBinary.Position := 0;
@@ -141,50 +176,62 @@ begin
   end;
 end;
 
-// a form with a button before and after the collection, CRLF, without BOM
-function TImageCollectionTransferTests.WriteDfm(const aFileName, aCollectionText: string): string;
+// a form with a button before and after the collection(s); ANSI and CRLF unless given otherwise
+function TImageCollectionTransferTests.WriteDfm(const aFileName, aCollectionText: string;
+  const aSecondCollectionText: string; aEncoding: TEncoding; const aLineBreak, aCaption: string): string;
 var
   lLines: TStringList;
 begin
   Result := TPath.Combine(fDir, aFileName);
+  if aEncoding = nil then
+    aEncoding := TEncoding.ANSI;
   lLines := TStringList.Create;
   try
     lLines.Add('object TestForm: TForm');
     lLines.Add('  Left = 0');
     lLines.Add('  Top = 0');
-    lLines.Add('  Caption = ''Test''');
+    lLines.Add('  Caption = ''' + aCaption + '''');
     lLines.Add('  object ButtonBefore: TButton');
     lLines.Add('    Left = 8');
     lLines.Add('    Caption = ''Before''');
     lLines.Add('  end');
     for var lLine in aCollectionText.Split([#10]) do
       lLines.Add('  ' + lLine);
+    if aSecondCollectionText <> '' then
+      for var lLine in aSecondCollectionText.Split([#10]) do
+        lLines.Add('  ' + lLine);
     lLines.Add('  object ButtonAfter: TButton');
     lLines.Add('    Left = 8');
     lLines.Add('    Caption = ''After''');
     lLines.Add('  end');
     lLines.Add('end');
-    TFile.WriteAllText(Result, lLines.Text, TEncoding.ANSI);
+    lLines.LineBreak := aLineBreak;
+    TFile.WriteAllText(Result, lLines.Text, aEncoding);
   finally
     lLines.Free;
   end;
 end;
 
+// loads the collection number aIndex (0-based) of the DFM
 function TImageCollectionTransferTests.LoadCollectionFromDfm(const aFileName: string;
-  aCollection: TImageCollection): Boolean;
+  aCollection: TImageCollection; aIndex: Integer): Boolean;
 var
   lLines: TArray<string>;
-  lFirst, lLast: Integer;
+  lFirst, lLast, lFound: Integer;
   lInput: TBytesStream;
   lBinary: TMemoryStream;
 begin
   lLines := TFile.ReadAllLines(aFileName);
   lFirst := -1;
   lLast := -1;
+  lFound := -1;
   for var i := 0 to High(lLines) do
-    if lLines[i].EndsWith(': TImageCollection') then
-      lFirst := i
-    else if (lFirst >= 0) and (lLines[i] = '  end') then
+    if lLines[i].Contains(': TImageCollection') then
+    begin
+      Inc(lFound);
+      if lFound = aIndex then
+        lFirst := i;
+    end else if (lFirst >= 0) and (lLines[i] = '  end') then
     begin
       lLast := i;
       Break;
@@ -236,11 +283,20 @@ begin
   TFile.WriteAllText(Result, aText, TEncoding.UTF8);
 end;
 
-// red square from 2 to 14 in a 16x16 view box
-procedure TImageCollectionTransferTests.WriteSvgMaster(const aFileName: string);
+// a square (red by default) from 2 to 14 in a 16x16 view box
+procedure TImageCollectionTransferTests.WriteSvgMaster(const aFileName, aColor: string);
 begin
   TFile.WriteAllText(TPath.Combine(fDir, aFileName), '<svg xmlns="http://www.w3.org/2000/svg" width="16" ' +
-    'height="16" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" fill="#ff0000"/></svg>');
+    'height="16" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" fill="' + aColor + '"/></svg>');
+end;
+
+// the caller frees the result
+function TImageCollectionTransferTests.RunImport(const aOptions: TImageImportOptions;
+  const aInput: string): TImageCollectionImporter;
+begin
+  Result := TImageCollectionImporter.Create(aOptions);
+  Result.AddInput(aInput);
+  Result.Execute;
 end;
 
 function TImageCollectionTransferTests.ImportOptions(const aMapping: string;
@@ -471,8 +527,10 @@ begin
   try
     lImporter.AddInput(lFile);
     lImporter.Execute;
-    Assert.AreEqual(1, lImporter.ErrorCount, lImporter.Messages.Text);
-    Assert.Contains(lImporter.Messages.Text, 'nosuchitem');
+    // the item is missing in Miss.dfm, and the row matched nothing at all
+    Assert.AreEqual(2, lImporter.ErrorCount, lImporter.Messages.Text);
+    Assert.Contains(lImporter.Messages.Text, 'no collection item "nosuchitem"');
+    Assert.Contains(lImporter.Messages.Text, '(nosuchitem) matched no collection item');
     Assert.AreEqual(0, lImporter.ChangedFiles.Count);
   finally
     lImporter.Free;
@@ -502,6 +560,325 @@ begin
     Assert.AreEqual(0, lImporter.ChangedFiles.Count);
   finally
     lImporter.Free;
+  end;
+  Assert.IsTrue(SameBytes(TFile.ReadAllBytes(lFile), lBefore), 'the DFM must stay unchanged');
+end;
+
+procedure TImageCollectionTransferTests.MisspelledRowBlocksEveryWrite;
+var
+  lFile: string;
+  lBefore: TBytes;
+  lImporter: TImageCollectionImporter;
+begin
+  lFile := WriteDfm('Spell.dfm', CollectionText('SpellImages', ['print'], [MakePng(16, 16, $FF00FF00)]));
+  lBefore := TFile.ReadAllBytes(lFile);
+  WriteSvgMaster('print.svg');
+  lImporter := RunImport(ImportOptions(WriteMapping('item,master'#13#10'print,print.svg'#13#10 +
+    'prnit,print.svg'#13#10), True), lFile);
+  try
+    Assert.AreEqual(1, lImporter.ErrorCount, lImporter.Messages.Text);
+    Assert.Contains(lImporter.Messages.Text, '(prnit) matched no collection item');
+    Assert.Contains(lImporter.Messages.Text, 'nothing written');
+    Assert.AreEqual(0, lImporter.ChangedFiles.Count);
+    Assert.AreEqual(0, lImporter.UpdatedItemCount);
+  finally
+    lImporter.Free;
+  end;
+  Assert.IsTrue(SameBytes(TFile.ReadAllBytes(lFile), lBefore), 'nothing may be written');
+end;
+
+procedure TImageCollectionTransferTests.HashOfTheLargerSourceSelectsTheItem;
+var
+  lFile, lHash: string;
+  lExporter: TImageCollectionExporter;
+  lImporter: TImageCollectionImporter;
+  lCollection: TImageCollection;
+begin
+  lFile := WriteDfm('Multi.dfm', CollectionText('MultiImages', ['print'], [MakePng(16, 16, $FF00FF00)],
+    MakePng(32, 32, $FF0000FF)));
+  lExporter := TImageCollectionExporter.Create(fDir);
+  try
+    lExporter.AddInput(lFile);
+    lExporter.Execute;
+    Assert.AreEqual(2, lExporter.Images.Count);
+    Assert.AreEqual(32, lExporter.Images[1].Width);
+    lHash := lExporter.Images[1].Hash;
+  finally
+    lExporter.Free;
+  end;
+  WriteSvgMaster('print.svg');
+  lImporter := RunImport(ImportOptions(WriteMapping('item,master'#13#10'hash:' + lHash + ',print.svg'#13#10),
+    True), lFile);
+  try
+    Assert.AreEqual(0, lImporter.ErrorCount, lImporter.Messages.Text);
+    Assert.AreEqual(1, lImporter.UpdatedItemCount);
+  finally
+    lImporter.Free;
+  end;
+  lCollection := TImageCollection.Create(nil);
+  try
+    Assert.IsTrue(LoadCollectionFromDfm(lFile, lCollection));
+    // the design size still comes from the smallest source
+    Assert.AreEqual(6, lCollection.Images[0].SourceImages.Count);
+    Assert.AreEqual(16, lCollection.Images[0].SourceImages[0].Image.Width);
+  finally
+    lCollection.Free;
+  end;
+end;
+
+procedure TImageCollectionTransferTests.RowsWithDifferentMastersForOneItemAreRejected;
+var
+  lFile: string;
+  lPng, lBefore, lPixels: TBytes;
+  lWidth, lHeight: Integer;
+  lImporter: TImageCollectionImporter;
+begin
+  lPng := MakePng(16, 16, $FF00FF00);
+  Assert.IsTrue(DecodeImagePixels(lPng, lWidth, lHeight, lPixels));
+  lFile := WriteDfm('Conflict.dfm', CollectionText('ConflictImages', ['print'], [lPng]));
+  lBefore := TFile.ReadAllBytes(lFile);
+  WriteSvgMaster('print.svg');
+  WriteSvgMaster('other.svg', '#0000ff');
+  lImporter := RunImport(ImportOptions(WriteMapping('item,master'#13#10'print,print.svg'#13#10'hash:' +
+    ImagePixelHash(lWidth, lHeight, lPixels) + ',other.svg'#13#10), True), lFile);
+  try
+    Assert.AreEqual(1, lImporter.ErrorCount, lImporter.Messages.Text);
+    Assert.Contains(lImporter.Messages.Text, 'name different masters');
+    Assert.AreEqual(0, lImporter.ChangedFiles.Count);
+  finally
+    lImporter.Free;
+  end;
+  Assert.IsTrue(SameBytes(TFile.ReadAllBytes(lFile), lBefore), 'the DFM must stay unchanged');
+end;
+
+procedure TImageCollectionTransferTests.SecondCollectionKeepsItsHeaderAndTheFirstStaysUnchanged;
+var
+  lFile, lSecond: string;
+  lOriginal, lUpdated: TArray<string>;
+  lHeader: Integer;
+  lImporter: TImageCollectionImporter;
+  lCollection: TImageCollection;
+begin
+  // a descendant form writes the child position after the class name
+  lSecond := CollectionText('SecondImages', ['print'], [MakePng(16, 16, $FF0000FF)]).Replace(
+    'object SecondImages: TImageCollection', 'object SecondImages: TImageCollection [1]');
+  lFile := WriteDfm('Two.dfm', CollectionText('FirstImages', ['keep'], [MakePng(16, 16, $FF00FF00)]), lSecond);
+  lOriginal := TFile.ReadAllLines(lFile);
+  lHeader := -1;
+  for var i := 0 to High(lOriginal) do
+    if lOriginal[i].Contains('object SecondImages') then
+      lHeader := i;
+  Assert.IsTrue(lHeader > 0);
+  WriteSvgMaster('print.svg');
+  lImporter := RunImport(ImportOptions(WriteMapping('item,master'#13#10'print,print.svg'#13#10), True), lFile);
+  try
+    Assert.AreEqual(0, lImporter.ErrorCount, lImporter.Messages.Text);
+    Assert.AreEqual(1, lImporter.UpdatedItemCount);
+  finally
+    lImporter.Free;
+  end;
+  lUpdated := TFile.ReadAllLines(lFile);
+  // everything up to and including the second header is unchanged, the first collection too
+  for var i := 0 to lHeader do
+    Assert.AreEqual(lOriginal[i], lUpdated[i]);
+  Assert.AreEqual('  object SecondImages: TImageCollection [1]', lUpdated[lHeader]);
+  for var i := 1 to 5 do
+    Assert.AreEqual(lOriginal[High(lOriginal) - i + 1], lUpdated[High(lUpdated) - i + 1]);
+  lCollection := TImageCollection.Create(nil);
+  try
+    Assert.IsTrue(LoadCollectionFromDfm(lFile, lCollection, 1));
+    Assert.AreEqual('print', lCollection.Images[0].Name);
+    Assert.AreEqual(6, lCollection.Images[0].SourceImages.Count);
+  finally
+    lCollection.Free;
+  end;
+end;
+
+procedure TImageCollectionTransferTests.VariantSelectsTheDarkMaster;
+var
+  lFile: string;
+  lOptions: TImageImportOptions;
+  lImporter: TImageCollectionImporter;
+  lCollection: TImageCollection;
+begin
+  lFile := WriteDfm('Dark.dfm', CollectionText('DarkImages', ['print'], [MakePng(16, 16, $FF00FF00)]));
+  WriteSvgMaster('print.svg');
+  WriteSvgMaster('print.dark.svg', '#0000ff');
+  lOptions := ImportOptions(WriteMapping('item,master'#13#10'print,print.svg'#13#10), True);
+  lOptions.Variant := 'dark';
+  lImporter := RunImport(lOptions, lFile);
+  try
+    Assert.AreEqual(0, lImporter.ErrorCount, lImporter.Messages.Text);
+  finally
+    lImporter.Free;
+  end;
+  lCollection := TImageCollection.Create(nil);
+  try
+    Assert.IsTrue(LoadCollectionFromDfm(lFile, lCollection));
+    Assert.AreEqual(Cardinal($FF0000FF), PixelAt(SourceBytes(lCollection.Images[0], 0), 8, 8));
+  finally
+    lCollection.Free;
+  end;
+end;
+
+// imports into a DFM with a non-ASCII caption and checks that encoding, preamble, line breaks and every line
+// outside the collection stay as they were
+procedure TImageCollectionTransferTests.CheckKeepsEncodingAndLines(aEncoding: TEncoding; const aLineBreak: string);
+var
+  lFile, lCaption, lBeforeText, lAfterText, lHead, lTail: string;
+  lBefore, lAfter, lPreamble: TBytes;
+  lImporter: TImageCollectionImporter;
+begin
+  lCaption := 'Pr' + #$00FC + 'fung';
+  lFile := WriteDfm('Enc.dfm', CollectionText('EncImages', ['print'], [MakePng(16, 16, $FF00FF00)]), '', aEncoding,
+    aLineBreak, lCaption);
+  lBefore := TFile.ReadAllBytes(lFile);
+  WriteSvgMaster('print.svg');
+  lImporter := RunImport(ImportOptions(WriteMapping('item,master'#13#10'print,print.svg'#13#10), True), lFile);
+  try
+    Assert.AreEqual(0, lImporter.ErrorCount, lImporter.Messages.Text);
+    Assert.AreEqual(1, lImporter.UpdatedItemCount);
+  finally
+    lImporter.Free;
+  end;
+  lAfter := TFile.ReadAllBytes(lFile);
+  lPreamble := aEncoding.GetPreamble;
+  Assert.IsTrue(SameBytes(Copy(lAfter, 0, Length(lPreamble)), lPreamble), 'preamble');
+  lBeforeText := aEncoding.GetString(lBefore, Length(lPreamble), Length(lBefore) - Length(lPreamble));
+  lAfterText := aEncoding.GetString(lAfter, Length(lPreamble), Length(lAfter) - Length(lPreamble));
+  if aLineBreak = #10 then
+    Assert.AreEqual(0, Pos(#13, lAfterText), 'no CR in an LF file')
+  else
+    Assert.AreEqual(0, Pos(#10, lAfterText.Replace(#13#10, '')), 'no bare LF in a CRLF file');
+  lHead := Copy(lBeforeText, 1, Pos('  object EncImages', lBeforeText) - 1);
+  lTail := Copy(lBeforeText, Pos('  object ButtonAfter', lBeforeText), MaxInt);
+  Assert.Contains(lHead, lCaption);
+  Assert.IsTrue(lAfterText.StartsWith(lHead), 'the text before the collection is unchanged');
+  Assert.IsTrue(lAfterText.EndsWith(lTail), 'the text after the collection is unchanged');
+  Assert.AreNotEqual(lBeforeText, lAfterText);
+end;
+
+procedure TImageCollectionTransferTests.Utf8BomAndLfStayAsTheyWere;
+begin
+  CheckKeepsEncodingAndLines(TEncoding.UTF8, #10);
+end;
+
+procedure TImageCollectionTransferTests.AnsiTextWithUmlautsStaysAsItWas;
+begin
+  CheckKeepsEncodingAndLines(TEncoding.ANSI, #13#10);
+end;
+
+procedure TImageCollectionTransferTests.ClosingEndWithTrailingBlanksIsFound;
+var
+  lFile: string;
+  lImporter: TImageCollectionImporter;
+  lCollection: TImageCollection;
+begin
+  lFile := WriteDfm('Blanks.dfm', CollectionText('BlankImages', ['print'], [MakePng(16, 16, $FF00FF00)]));
+  TFile.WriteAllText(lFile, TFile.ReadAllText(lFile).Replace('  end'#13#10'  object ButtonAfter',
+    '  end   '#13#10'  object ButtonAfter'), TEncoding.ANSI);
+  WriteSvgMaster('print.svg');
+  lImporter := RunImport(ImportOptions(WriteMapping('item,master'#13#10'print,print.svg'#13#10), True), lFile);
+  try
+    Assert.AreEqual(0, lImporter.ErrorCount, lImporter.Messages.Text);
+    Assert.AreEqual(1, lImporter.UpdatedItemCount);
+  finally
+    lImporter.Free;
+  end;
+  // the block ends at its own "end", so the following button is still there
+  Assert.IsTrue(TFile.ReadAllText(lFile).EndsWith('  object ButtonAfter: TButton'#13#10'    Left = 8'#13#10 +
+    '    Caption = ''After'''#13#10'  end'#13#10'end'#13#10), 'the button after the collection is kept');
+  lCollection := TImageCollection.Create(nil);
+  try
+    Assert.IsTrue(LoadCollectionFromDfm(lFile, lCollection));
+    Assert.AreEqual(6, lCollection.Images[0].SourceImages.Count);
+  finally
+    lCollection.Free;
+  end;
+end;
+
+procedure TImageCollectionTransferTests.BlockWithoutEndIsReported;
+var
+  lFile: string;
+  lExporter: TImageCollectionExporter;
+  lImporter: TImageCollectionImporter;
+begin
+  lFile := WriteDfm('NoEnd.dfm', CollectionText('NoEndImages', ['print'], [MakePng(16, 16, $FF00FF00)]));
+  TFile.WriteAllText(lFile, TFile.ReadAllText(lFile).Replace('  end'#13#10'  object ButtonAfter',
+    '  object ButtonAfter'), TEncoding.ANSI);
+  lExporter := TImageCollectionExporter.Create(fDir);
+  try
+    lExporter.AddInput(lFile);
+    lExporter.Execute;
+    Assert.AreEqual(1, lExporter.ErrorCount, lExporter.Messages.Text);
+    Assert.Contains(lExporter.Messages.Text, 'end of the collection block was not found');
+  finally
+    lExporter.Free;
+  end;
+  WriteSvgMaster('print.svg');
+  lImporter := RunImport(ImportOptions(WriteMapping('item,master'#13#10'print,print.svg'#13#10), True), lFile);
+  try
+    Assert.Contains(lImporter.Messages.Text, 'end of the collection block was not found');
+    Assert.AreEqual(0, lImporter.ChangedFiles.Count);
+  finally
+    lImporter.Free;
+  end;
+end;
+
+procedure TImageCollectionTransferTests.CollectionWithEventHandlerIsReportedAndKept;
+var
+  lFile: string;
+  lBefore: TBytes;
+  lExporter: TImageCollectionExporter;
+  lImporter: TImageCollectionImporter;
+begin
+  lFile := WriteDfm('Event.dfm', CollectionText('EventImages', ['print'], [MakePng(16, 16, $FF00FF00)]));
+  TFile.WriteAllText(lFile, TFile.ReadAllText(lFile).Replace('  object EventImages: TImageCollection'#13#10,
+    '  object EventImages: TImageCollection'#13#10'    OnDraw = EventImagesDraw'#13#10), TEncoding.ANSI);
+  lBefore := TFile.ReadAllBytes(lFile);
+  lExporter := TImageCollectionExporter.Create(fDir);
+  try
+    lExporter.AddInput(lFile);
+    lExporter.Execute;
+    Assert.AreEqual(1, lExporter.ErrorCount, lExporter.Messages.Text);
+    Assert.AreEqual(0, lExporter.Images.Count);
+  finally
+    lExporter.Free;
+  end;
+  WriteSvgMaster('print.svg');
+  lImporter := RunImport(ImportOptions(WriteMapping('item,master'#13#10'print,print.svg'#13#10), True), lFile);
+  try
+    Assert.IsTrue(lImporter.ErrorCount > 0, lImporter.Messages.Text);
+    Assert.AreEqual(0, lImporter.ChangedFiles.Count);
+  finally
+    lImporter.Free;
+  end;
+  Assert.IsTrue(SameBytes(TFile.ReadAllBytes(lFile), lBefore), 'the DFM must stay unchanged');
+end;
+
+procedure TImageCollectionTransferTests.ReadOnlyDfmIsReportedAndNotCounted;
+var
+  lFile: string;
+  lBefore: TBytes;
+  lImporter: TImageCollectionImporter;
+begin
+  lFile := WriteDfm('ReadOnly.dfm', CollectionText('ReadOnlyImages', ['print'], [MakePng(16, 16, $FF00FF00)]));
+  lBefore := TFile.ReadAllBytes(lFile);
+  WriteSvgMaster('print.svg');
+  TFile.SetAttributes(lFile, TFile.GetAttributes(lFile) + [TFileAttribute.faReadOnly]);
+  try
+    lImporter := RunImport(ImportOptions(WriteMapping('item,master'#13#10'print,print.svg'#13#10), True), lFile);
+    try
+      Assert.AreEqual(1, lImporter.ErrorCount, lImporter.Messages.Text);
+      Assert.Contains(lImporter.Messages.Text, 'cannot replace the file');
+      Assert.AreEqual(0, lImporter.ChangedFiles.Count);
+      Assert.AreEqual(0, lImporter.UpdatedItemCount);
+      Assert.AreEqual(0, Length(TDirectory.GetFiles(fDir, '*.icimp.tmp')), 'the temporary file is removed');
+    finally
+      lImporter.Free;
+    end;
+  finally
+    TFile.SetAttributes(lFile, TFile.GetAttributes(lFile) - [TFileAttribute.faReadOnly]);
   end;
   Assert.IsTrue(SameBytes(TFile.ReadAllBytes(lFile), lBefore), 'the DFM must stay unchanged');
 end;

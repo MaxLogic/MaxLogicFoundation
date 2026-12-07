@@ -55,6 +55,7 @@ type
     fInputs: TStringList;
     fImages: TObjectList<TExportedImage>;
     fByHash: TDictionary<string, TExportedImage>;
+    fFileNames: TDictionary<string, Boolean>;
     fMessages: TStringList;
     fErrorCount: Integer;
     fDfmCount: Integer;
@@ -107,6 +108,11 @@ type
         DfmMask: string;
         Used: Boolean;
       end;
+      TPendingWrite = record
+        FileName: string;
+        Bytes: TBytes;
+        ItemCount: Integer;
+      end;
   private
     fOptions: TImageImportOptions;
     fInputs: TStringList;
@@ -116,8 +122,10 @@ type
     fChangedFiles: TStringList;
     fUpdatedItemCount: Integer;
     fRenderCache: TDictionary<string, TBytes>;
+    fPending: TList<TPendingWrite>;
     function LoadMapping: Boolean;
     procedure ImportDfm(const aFileName: string);
+    function WriteDfm(const aWrite: TPendingWrite): Boolean;
     function MasterFileName(const aMaster: string): string;
     function RenderCached(const aMaster: string; aWidth, aHeight: Integer; out aPng: TBytes;
       out aError: string): Boolean;
@@ -126,7 +134,9 @@ type
     constructor Create(const aOptions: TImageImportOptions);
     destructor Destroy; override;
     procedure AddInput(const aPath: string);
-    /// <summary>Dry run unless Options.Apply; each DFM is written all-or-nothing.</summary>
+    /// <summary>Checks every DFM and mapping row first; writes only with Options.Apply and only when nothing
+    /// failed (an unmatched mapping row is an error too). ChangedFiles and UpdatedItemCount then list what was
+    /// written, or in a dry run what would be written.</summary>
     procedure Execute;
     property Messages: TStringList read fMessages;
     property ErrorCount: Integer read fErrorCount;
@@ -407,11 +417,13 @@ begin
   Result := string.Join(aLineBreak, aLines);
 end;
 
-// object/inherited/inline <Name>: TImageCollection ... end, matched by indentation as the IDE writes it
+// object/inherited/inline <Name>: TImageCollection ... end, matched by indentation as the IDE writes it: every
+// line of the block is indented deeper than the header, and the first line that is not closes it with "end".
+// A block without such an end gets LastLine = -1 and must be reported by the caller.
 function FindCollectionBlocks(const aLines: TArray<string>): TArray<TCollectionBlock>;
 var
   i, j, lColon: Integer;
-  lTrim, lHead, lClass: string;
+  lTrim, lHead, lClass, lLine: string;
   lBlock: TCollectionBlock;
 begin
   Result := nil;
@@ -441,19 +453,33 @@ begin
     lBlock.FirstLine := i;
     lBlock.LastLine := -1;
     for j := i + 1 to High(aLines) do
-      if aLines[j] = lBlock.Indent + 'end' then
-      begin
+    begin
+      lLine := TrimRight(aLines[j]);
+      if lLine = '' then
+        Continue;
+      if (Length(lLine) > Length(lBlock.Indent)) and StartsStr(lBlock.Indent, lLine) and
+        (lLine[Length(lBlock.Indent) + 1] = ' ') then
+        Continue;
+      if lLine = lBlock.Indent + 'end' then
         lBlock.LastLine := j;
-        Break;
-      end;
-    if lBlock.LastLine > 0 then
-      Result := Result + [lBlock];
+      Break;
+    end;
+    Result := Result + [lBlock];
   end;
 end;
 
 function BlockText(const aLines: TArray<string>; const aBlock: TCollectionBlock): string;
 begin
   Result := string.Join(#13#10, aLines, aBlock.FirstLine, aBlock.LastLine - aBlock.FirstLine + 1);
+end;
+
+// an inherited or inline block that stores images itself (it overrides the ancestor's items)
+function BlockHasImages(const aLines: TArray<string>; const aBlock: TCollectionBlock): Boolean;
+begin
+  Result := False;
+  for var i := aBlock.FirstLine + 1 to aBlock.LastLine - 1 do
+    if StartsText('Images = ', TrimLeft(aLines[i])) or StartsText('Image.Data = ', TrimLeft(aLines[i])) then
+      Exit(True);
 end;
 
 function TextToBinary(const aText: string; aBinary: TStream; out aError: string): Boolean;
@@ -662,12 +688,14 @@ begin
   fInputs := TStringList.Create;
   fImages := TObjectList<TExportedImage>.Create(True);
   fByHash := TDictionary<string, TExportedImage>.Create;
+  fFileNames := TDictionary<string, Boolean>.Create;
   fMessages := TStringList.Create;
 end;
 
 destructor TImageCollectionExporter.Destroy;
 begin
   fMessages.Free;
+  fFileNames.Free;
   fByHash.Free;
   fImages.Free;
   fInputs.Free;
@@ -695,7 +723,12 @@ begin
   try
     CollectDfmFiles(fInputs, lFiles);
     for var lFile in lFiles do
-      ExportDfm(lFile);
+      try
+        ExportDfm(lFile);
+      except
+        on e: Exception do
+          Error(Format('%s: %s: %s', [RelativePath(fBaseDir, lFile), e.ClassName, e.Message]));
+      end;
   finally
     lFiles.Free;
     if lUninit then
@@ -722,10 +755,19 @@ begin
   Inc(fDfmCount);
   for var lBlock in FindCollectionBlocks(lDfm.Lines) do
   begin
+    if lBlock.LastLine < 0 then
+    begin
+      Error(Format('%s %s: the end of the collection block was not found', [lRelative, lBlock.Name]));
+      Continue;
+    end;
     if lBlock.Keyword <> 'object' then
     begin
-      fMessages.Add(Format('skipped (%s, only the ancestor stores the images): %s %s',
-        [lBlock.Keyword, lRelative, lBlock.Name]));
+      if BlockHasImages(lDfm.Lines, lBlock) then
+        Error(Format('%s %s: an %s collection with images of its own is not supported',
+          [lRelative, lBlock.Name, lBlock.Keyword]))
+      else
+        fMessages.Add(Format('skipped (%s, only the ancestor stores the images): %s %s',
+          [lBlock.Keyword, lRelative, lBlock.Name]));
       Continue;
     end;
     lCollection := TImageCollection.Create(nil);
@@ -771,6 +813,10 @@ begin
     lImage.fPng := EncodePixelsPng(lWidth, lHeight, lPixels);
     lImage.fFileName := Format('images\%dx%d\%s_%s.png', [lWidth, lHeight, SafeFileName(aItem),
       Copy(lHash, 1, 8)]);
+    // two images with the same item name and hash prefix: the second one gets the full hash
+    if fFileNames.ContainsKey(LowerCase(lImage.fFileName)) then
+      lImage.fFileName := Format('images\%dx%d\%s_%s.png', [lWidth, lHeight, SafeFileName(aItem), lHash]);
+    fFileNames.Add(LowerCase(lImage.fFileName), True);
     fImages.Add(lImage);
     fByHash.Add(lHash, lImage);
   end;
@@ -957,10 +1003,12 @@ begin
   fMessages := TStringList.Create;
   fChangedFiles := TStringList.Create;
   fRenderCache := TDictionary<string, TBytes>.Create;
+  fPending := TList<TPendingWrite>.Create;
 end;
 
 destructor TImageCollectionImporter.Destroy;
 begin
+  fPending.Free;
   fRenderCache.Free;
   fChangedFiles.Free;
   fMessages.Free;
@@ -1065,7 +1113,7 @@ procedure TImageCollectionImporter.Execute;
 var
   lFiles: TStringList;
   lUninit: Boolean;
-  lRow: TMappingRow;
+  lWritten: Boolean;
 begin
   if not LoadMapping then
     Exit;
@@ -1074,14 +1122,65 @@ begin
   try
     CollectDfmFiles(fInputs, lFiles);
     for var lFile in lFiles do
-      ImportDfm(lFile);
-    for lRow in fRows do
+      try
+        ImportDfm(lFile);
+      except
+        on e: Exception do
+          Error(Format('%s: %s: %s', [lFile, e.ClassName, e.Message]));
+      end;
+    for var lRow in fRows do
       if not lRow.Used then
-        fMessages.Add(Format('mapping line %d (%s) matched no collection item', [lRow.Line, lRow.Key]));
+        Error(Format('mapping line %d (%s) matched no collection item', [lRow.Line, lRow.Key]));
+    // nothing is written while anything is wrong: a misspelled row may belong to a DFM that would be written
+    if fErrorCount > 0 then
+    begin
+      if fPending.Count > 0 then
+        fMessages.Add(Format('nothing written: %d error(s)', [fErrorCount]));
+      Exit;
+    end;
+    for var lWrite in fPending do
+    begin
+      lWritten := not fOptions.Apply;
+      if fOptions.Apply then
+        try
+          lWritten := WriteDfm(lWrite);
+        except
+          on e: Exception do
+            Error(Format('%s: %s: %s', [lWrite.FileName, e.ClassName, e.Message]));
+        end;
+      if lWritten then
+      begin
+        fChangedFiles.Add(lWrite.FileName);
+        Inc(fUpdatedItemCount, lWrite.ItemCount);
+      end;
+    end;
   finally
     lFiles.Free;
     if lUninit then
       CoUninitialize;
+  end;
+end;
+
+function TImageCollectionImporter.WriteDfm(const aWrite: TPendingWrite): Boolean;
+var
+  lTemp: string;
+  lLastError: Cardinal;
+begin
+  Result := False;
+  if fOptions.Backup then
+    TFile.Copy(aWrite.FileName, aWrite.FileName + '.icimp.bak', True);
+  lTemp := Format('%s.%s.icimp.tmp', [aWrite.FileName, TGUID.NewGuid.ToString.Trim(['{', '}'])]);
+  try
+    TFile.WriteAllBytes(lTemp, aWrite.Bytes);
+    Result := MoveFileEx(PChar(lTemp), PChar(aWrite.FileName), MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH);
+    if not Result then
+    begin
+      lLastError := GetLastError;
+      Error(Format('%s: cannot replace the file: %s', [aWrite.FileName, SysErrorMessage(lLastError)]));
+    end;
+  finally
+    if not Result and FileExists(lTemp) then
+      System.SysUtils.DeleteFile(lTemp);
   end;
 end;
 
@@ -1090,51 +1189,70 @@ type
   TItemPlan = record
     Item: TImageCollectionItem;
     Master: string;
-    RowIndex: Integer;
+    Block: Integer;
   end;
 var
   lDfm: TDfmText;
-  lError, lFileName, lHash, lMasterFile, lNewText, lTemp: string;
+  lError, lFileName, lMasterFile, lNewText: string;
   lBlocks: TArray<TCollectionBlock>;
   lCollections: TObjectList<TImageCollection>;
   lCollection: TImageCollection;
   lItem: TImageCollectionItem;
   lPlans: TList<TItemPlan>;
   lPlan: TItemPlan;
-  lFailed, lChanged: Boolean;
+  lFailed, lTouched: Boolean;
   lWidth, lHeight, lDesignWidth, lDesignHeight, lW, lH: Integer;
-  lPixels, lPng, lNewBytes: TBytes;
+  lPixels, lPng: TBytes;
   lMasterWidth, lMasterHeight: Single;
   lHasAlpha: Boolean;
   lSizes: TList<TPoint>;
+  lHashes: TStringList;
+  lMatches: TList<Integer>;
+  lRowMatched: TArray<Boolean>;
   lNewLines, lBlockLines: TArray<string>;
   lRow: TMappingRow;
   lCheck: TMemoryStream;
-  lFoundName: Boolean;
+  lWrite: TPendingWrite;
 begin
   lFileName := ExtractFileName(aFileName);
   if not LoadDfmText(aFileName, lDfm, lError) then
   begin
-    if lError <> 'binary DFM' then
+    if lError = 'binary DFM' then
+      fMessages.Add('skipped (binary DFM): ' + aFileName)
+    else
       Error(aFileName + ': ' + lError);
     Exit;
   end;
   lBlocks := FindCollectionBlocks(lDfm.Lines);
-  if Length(lBlocks) = 0 then
-    Exit;
+  SetLength(lRowMatched, fRows.Count);
   lFailed := False;
-  lChanged := False;
   lCollections := TObjectList<TImageCollection>.Create(True);
   lPlans := TList<TItemPlan>.Create;
   lSizes := TList<TPoint>.Create;
+  lHashes := TStringList.Create;
+  lMatches := TList<Integer>.Create;
   try
     // 1. load the collections and find the mapped items
     for var b := 0 to High(lBlocks) do
     begin
       lCollection := TImageCollection.Create(nil);
       lCollections.Add(lCollection);
-      if lBlocks[b].Keyword <> 'object' then
+      if lBlocks[b].LastLine < 0 then
+      begin
+        Error(Format('%s %s: the end of the collection block was not found', [aFileName, lBlocks[b].Name]));
+        lFailed := True;
         Continue;
+      end;
+      if lBlocks[b].Keyword <> 'object' then
+      begin
+        if BlockHasImages(lDfm.Lines, lBlocks[b]) then
+        begin
+          Error(Format('%s %s: an %s collection with images of its own is not supported',
+            [aFileName, lBlocks[b].Name, lBlocks[b].Keyword]));
+          lFailed := True;
+        end;
+        Continue;
+      end;
       if not LoadCollection(BlockText(lDfm.Lines, lBlocks[b]), lCollection, lError) then
       begin
         Error(Format('%s %s: %s', [aFileName, lBlocks[b].Name, lError]));
@@ -1144,31 +1262,40 @@ begin
       for var i := 0 to lCollection.Images.Count - 1 do
       begin
         lItem := lCollection.Images[i];
-        lHash := '';
-        if lItem.SourceImages.Count > 0 then
-        begin
-          // the design source is the smallest one
-          var lSmallest := 0;
-          for var s := 1 to lItem.SourceImages.Count - 1 do
-            if lItem.SourceImages[s].Image.Width < lItem.SourceImages[lSmallest].Image.Width then
-              lSmallest := s;
-          if DecodeImagePixels(SourceBytes(lItem.SourceImages[lSmallest]), lWidth, lHeight, lPixels) then
-            lHash := ImagePixelHash(lWidth, lHeight, lPixels);
-        end;
+        // the hash of every source, so any image of the export manifest selects its item
+        lHashes.Clear;
+        for var s := 0 to lItem.SourceImages.Count - 1 do
+          if DecodeImagePixels(SourceBytes(lItem.SourceImages[s]), lWidth, lHeight, lPixels) then
+            lHashes.Add(ImagePixelHash(lWidth, lHeight, lPixels));
+        lMatches.Clear;
         for var r := 0 to fRows.Count - 1 do
         begin
           lRow := fRows[r];
           if (lRow.DfmMask <> '') and not MatchesMask(lFileName, lRow.DfmMask) then
             Continue;
-          if (lRow.IsHash and (lRow.Key = lHash)) or ((not lRow.IsHash) and SameText(lRow.Key, lItem.Name)) then
+          if (lRow.IsHash and (lHashes.IndexOf(lRow.Key) >= 0)) or
+            ((not lRow.IsHash) and SameText(lRow.Key, lItem.Name)) then
+            lMatches.Add(r);
+        end;
+        if lMatches.Count = 0 then
+          Continue;
+        for var lMatch in lMatches do
+        begin
+          lRowMatched[lMatch] := True;
+          lRow := fRows[lMatch];
+          lRow.Used := True;
+          fRows[lMatch] := lRow;
+          if not SameText(lRow.Master, fRows[lMatches[0]].Master) then
           begin
-            lPlan.Item := lItem;
-            lPlan.Master := lRow.Master;
-            lPlan.RowIndex := r;
-            lPlans.Add(lPlan);
-            Break;
+            Error(Format('%s %s: mapping lines %d and %d name different masters',
+              [aFileName, lItem.Name, fRows[lMatches[0]].Line, lRow.Line]));
+            lFailed := True;
           end;
         end;
+        lPlan.Item := lItem;
+        lPlan.Master := fRows[lMatches[0]].Master;
+        lPlan.Block := b;
+        lPlans.Add(lPlan);
       end;
     end;
 
@@ -1176,17 +1303,10 @@ begin
     for var r := 0 to fRows.Count - 1 do
     begin
       lRow := fRows[r];
-      if lRow.IsHash or (lRow.DfmMask = '') or not MatchesMask(lFileName, lRow.DfmMask) then
+      if lRow.IsHash or (lRow.DfmMask = '') or lRowMatched[r] or not MatchesMask(lFileName, lRow.DfmMask) then
         Continue;
-      lFoundName := False;
-      for lPlan in lPlans do
-        if lPlan.RowIndex = r then
-          lFoundName := True;
-      if not lFoundName then
-      begin
-        Error(Format('%s: no collection item "%s" (mapping line %d)', [aFileName, lRow.Key, lRow.Line]));
-        lFailed := True;
-      end;
+      Error(Format('%s: no collection item "%s" (mapping line %d)', [aFileName, lRow.Key, lRow.Line]));
+      lFailed := True;
     end;
     if lPlans.Count = 0 then
       Exit;
@@ -1253,36 +1373,38 @@ begin
           lStream.Free;
         end;
       end;
-      var lUsedRow := fRows[lPlan.RowIndex];
-      lUsedRow.Used := True;
-      fRows[lPlan.RowIndex] := lUsedRow;
-      lChanged := True;
     end;
     if lFailed then
     begin
       fMessages.Add('unchanged (errors): ' + aFileName);
       Exit;
     end;
-    if not lChanged then
-      Exit;
 
-    // 3. replace the changed blocks, last first so earlier line numbers stay valid
+    // 3. replace the changed blocks, last first so earlier line numbers stay valid; the original header line
+    // stays, because a standalone collection streams without the child position ("[2]") of a descendant form
     lNewLines := Copy(lDfm.Lines);
     for var b := High(lBlocks) downto 0 do
     begin
-      var lTouched := False;
+      lTouched := False;
       for lPlan in lPlans do
-        if lPlan.Item.Collection.Owner = lCollections[b] then
+        if lPlan.Block = b then
           lTouched := True;
       if not lTouched then
         Continue;
       lBlockLines := CollectionToLines(lCollections[b], lBlocks[b].Indent);
+      if not SameText(Trim(lBlockLines[0]), 'object ' + lBlocks[b].Name + ': TImageCollection') then
+      begin
+        Error(Format('%s %s: the collection streams with the unexpected header "%s"',
+          [aFileName, lBlocks[b].Name, Trim(lBlockLines[0])]));
+        Exit;
+      end;
+      lBlockLines[0] := lDfm.Lines[lBlocks[b].FirstLine];
       lNewLines := Copy(lNewLines, 0, lBlocks[b].FirstLine) + lBlockLines +
         Copy(lNewLines, lBlocks[b].LastLine + 1, MaxInt);
     end;
     lNewText := JoinLines(lNewLines, lDfm.LineBreak);
 
-    // 4. the new DFM must parse, and the new blocks must load with the same items
+    // 4. the new DFM must parse, and the new blocks must load
     lCheck := TMemoryStream.Create;
     try
       if not TextToBinary(lNewText, lCheck, lError) then
@@ -1294,7 +1416,7 @@ begin
       lCheck.Free;
     end;
     for var lBlock in FindCollectionBlocks(lNewLines) do
-      if lBlock.Keyword = 'object' then
+      if (lBlock.Keyword = 'object') and (lBlock.LastLine >= 0) then
       begin
         lCollection := TImageCollection.Create(nil);
         try
@@ -1308,22 +1430,14 @@ begin
         end;
       end;
 
-    Inc(fUpdatedItemCount, lPlans.Count);
-    fChangedFiles.Add(aFileName);
-    fMessages.Add(Format('%s: %d item(s) updated', [aFileName, lPlans.Count]));
-    if not fOptions.Apply then
-      Exit;
-    lNewBytes := Copy(lDfm.Bytes, 0, lDfm.PreambleSize) + lDfm.Encoding.GetBytes(lNewText);
-    if fOptions.Backup then
-      TFile.Copy(aFileName, aFileName + '.icimp.bak', True);
-    lTemp := aFileName + '.icimp.tmp';
-    TFile.WriteAllBytes(lTemp, lNewBytes);
-    if not MoveFileEx(PChar(lTemp), PChar(aFileName), MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH) then
-    begin
-      Error(Format('%s: cannot replace the file: %s', [aFileName, SysErrorMessage(GetLastError)]));
-      System.SysUtils.DeleteFile(lTemp);
-    end;
+    lWrite.FileName := aFileName;
+    lWrite.Bytes := Copy(lDfm.Bytes, 0, lDfm.PreambleSize) + lDfm.Encoding.GetBytes(lNewText);
+    lWrite.ItemCount := lPlans.Count;
+    fPending.Add(lWrite);
+    fMessages.Add(Format('%s: %d item(s) to update', [aFileName, lPlans.Count]));
   finally
+    lMatches.Free;
+    lHashes.Free;
     lSizes.Free;
     lPlans.Free;
     lCollections.Free;
