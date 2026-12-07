@@ -10,6 +10,8 @@ The tool is offline and conservative: it converts a list only when nothing in th
 
 With `--glyphs` it also moves the `Glyph` bitmaps of `TBitBtn` and `TSpeedButton` into one
 `TVirtualImageList` per form and glyph size, so button symbols scale too (see [Button glyphs](#button-glyphs)).
+With `--images` it turns `TImage` controls with a design-time picture into `TVirtualImage` controls over one
+`TImageCollection` per form (see [TImage pictures](#timage-pictures)).
 
 ## Usage
 
@@ -27,8 +29,10 @@ ImageListConverter [options] <folder-or-file> [<folder-or-file> ...]
 | `--exclude <mask>` | Never convert DFMs whose name matches (repeatable, `;` separates masks). |
 | `--allow-unknown-refs` | Also convert lists referenced from unknown/third-party properties (still reported). |
 | `--glyphs` | Also convert `TBitBtn`/`TSpeedButton` glyphs (off by default). |
-| `--no-imagelists` | Leave `TImageList` components alone; only valid together with `--glyphs`. |
+| `--images` | Also convert `TImage` pictures into `TVirtualImage` controls (off by default). |
+| `--no-imagelists` | Leave `TImageList` components alone; only valid together with `--glyphs` or `--images`. |
 | `--force-glyph <Form.Button>` | Convert a reviewed button despite `glyph-changed-in-code` or `passed-in-code` (repeatable, `;` separates; DFM root and component name, case-insensitive). The code uses are reported as notes; other skip reasons still apply. |
+| `--force-image <Form.Image>` | Convert a reviewed image despite `image-used-in-code` (repeatable, `;` separates; DFM root and component name, case-insensitive). The code uses are reported as notes; other skip reasons still apply. |
 
 Folders are scanned recursively for `*.dfm`; every `*.pas` below the inputs is read for code analysis.
 Binary DFMs are reported as skipped. Exit codes: `0` no errors, `1` conversion or verification errors,
@@ -191,6 +195,67 @@ Limitations:
 - A disabled glyph with `NumGlyphs > 1`: the VCL recolours white, grey and the transparent colour to the
   current button colours; the converted image keeps the original colours.
 - A single glyph without a disabled image: the VCL draws it embossed, the virtual list greys it out.
+
+## TImage pictures
+
+With `--images`, every `TImage` with a stored `Picture.Data` is a candidate. A `TImage` with `Stretch = True`
+already follows the size of the control and is listed as "not converted", as are other classes with a picture
+(for example `TJvImage`). Images without a stored picture are not touched.
+
+Supported picture classes: `TBitmap`, `TJPEGImage`, `TPngImage`, the VCL `TGIFImage` and `TJvGIFImage` (JVCL).
+The tool does not link JVCL: it reads the `TJvGIFImage` data (an Int32 size and a GIF file) with
+`Vcl.Imaging.GIFImg.TGIFImage`. The picture becomes a 32-bit PNG with the transparency the `TImage` shows:
+
+- `TBitmap` with `Transparent = True`: the colour key (the bottom-left pixel) becomes alpha 0; without
+  `Transparent` the bitmap stays opaque.
+- `TJPEGImage`: opaque, also with `Transparent = True`.
+- `TPngImage`: the original PNG is stored unchanged and keeps its alpha. A PNG with a `gAMA` chunk is stored
+  with the colours `TPngImage` shows, because `TPngImage` applies the gamma and WIC, which the collection uses,
+  does not.
+- GIF: with `Transparent = True` the transparent palette index becomes alpha 0.
+
+What a conversion changes:
+
+- `object imgLogo: TImage` becomes `object imgLogo: TVirtualImage`. `Picture.Data`, `Stretch`, `AutoSize`,
+  `Transparent`, `Proportional` and `IncrementalDisplay` are replaced by `ImageCollection`, `ImageWidth` and
+  `ImageHeight` (the picture size), `ImageIndex`, `ImageName` and `Proportional = False`. The image is drawn
+  at its picture size, also when `ImageWidth`/`ImageHeight` scale with the DPI; `Center` and the other
+  properties stay.
+- `AutoSize = True` is dropped: `Width`/`Height` become the picture size in the dimensions `Align` leaves free,
+  as `TImage` sets them when it loads; the report notes every stored value that changes.
+- One `TImageCollection` per form, `<Form>Images` (made unique), holds the pictures; each item is named after
+  the first `TImage` that shows it, and identical pictures are stored once. It is appended at the end of the
+  form, its field is inserted at the start of the form class, the field type in the PAS file becomes
+  `TVirtualImage`, and `Vcl.BaseImageCollection`, `Vcl.ImageCollection` and `Vcl.VirtualImage` are added to
+  the `uses` clause as for image lists.
+
+An image is skipped, with the reason in the report, when:
+
+| Reason key | Rule |
+| --- | --- |
+| `image-used-in-code` | Code uses a member of the image other than position, size, visibility, hint, cursor, tag, parent, `Align`/`Anchors`, `BringToFront`/`SendToBack`, `Show`/`Hide`, `Refresh`/`Repaint`/`Invalidate`/`Update` and `ClientToScreen`/`ScreenToClient` (for example `Picture`, `Canvas`, `Stretch`, `Transparent`), reassigns it, or passes it to a routine other than `Assigned`/`FreeAndNil` or an event handler of the form. Convert a reviewed image with `--force-image`. |
+| `event-sender-cast` | The image has an event handler and the unit (or a descendant's unit) casts to `TImage` (`TImage(Sender)`, `Sender as TImage`). |
+| `unsupported-property` | The image stores a property `TVirtualImage` does not publish (`OnProgress`, `OnFindGraphicClass`), or `AutoSize` with an `Align` other than `alNone`, `alTop`, `alBottom`, `alLeft`, `alRight`, `alClient`. |
+| `unsupported-picture-format` | The picture class is not one of the classes above, or its data cannot be read. |
+| `animated-picture` | A GIF with more than one frame. |
+| `picture-shrunk` | `Proportional = True` with a picture larger than the control: `TImage` shrinks it, `TVirtualImage` with `Proportional = False` does not. |
+| `image-conversion-pending` | The same file also has image lists or glyphs to convert in this run; run the tool again after applying them. |
+| `visual-inheritance`, `with-statement`, `no-unit`, `field-declaration`, `unknown-reference-needs-review` | As for image lists. A descendant form or inline frame that inherits the image skips it. |
+
+`CustomHint` is published by `TControl` in Delphi 13 and is kept.
+
+Each converted image is verified: the original `TImage` (a `TJvGIFImage` read as `TGIFImage`) and the new
+`TVirtualImage` with its collection are loaded through the streaming system onto a host form and painted on
+black and on white. A channel difference above 1 fails the file.
+
+Limitations:
+
+- `Proportional = False` is written on purpose: the proportional path of `TVirtualImage` rounds the target
+  rectangle through floating point, while `TImage` shows a picture that fits at its own size.
+- The code analysis is the same token-based heuristic as for buttons; code that reaches an image through
+  `Components[]`, RTTI or an untyped variable is not seen.
+- Pictures loaded at runtime (`Picture.LoadFromFile`) are not affected; such images are skipped through
+  their code use.
 
 ## Limitations
 

@@ -7,6 +7,8 @@ DFM/PAS pairs at design time:
 - With `--glyphs`, the `Glyph` bitmaps of `TBitBtn` and `TSpeedButton` move into one
   `TImageCollection` + `TVirtualImageList` per form and symbol size; the button gets `Images` and
   `ImageIndex` (plus the disabled, pressed and selected indexes).
+- With `--images`, `TImage` controls with a design-time picture become `TVirtualImage` controls over one
+  `TImageCollection` per form.
 
 Every conversion is rendered and compared pixel by pixel with the original before anything is written.
 Without `--apply` the tool only reports what it would do.
@@ -49,20 +51,21 @@ Start from a clean working copy so the diff shows only the conversion.
 
 2. Read the report: converted lists and buttons, skips with their reason key, notes about code uses.
 3. Review the code uses behind skips that look over-cautious. Convert a reviewed button with
-   `--force-glyph <Form>.<Button>` (repeatable); other reasons stay binding.
+   `--force-glyph <Form>.<Button>` and a reviewed image with `--force-image <Form>.<Image>` (both
+   repeatable); other reasons stay binding.
 4. Apply, keeping backups of the originals:
 
    ```
    ImageListConverter --glyphs --apply --backup --report conv-apply.md <app-source-folder>
    ```
 
-5. If the report shows `list-conversion-pending`, run step 4 again: glyphs of a form are converted only
-   after its image lists.
+5. If the report shows `list-conversion-pending` or `image-conversion-pending`, run step 4 again: glyphs
+   of a form are converted only after its image lists, `TImage` pictures only after both.
 6. Review the diff, build the application with DFM validation, and look at the converted forms at
    150 % and 200 % Windows scaling. Delete the `*.ilconv.bak` files when done.
 
 Limit a run with `--include <mask>` / `--exclude <mask>` (DFM file names, `;` separates masks), or skip
-image lists with `--no-imagelists` (only together with `--glyphs`).
+image lists with `--no-imagelists` (only together with `--glyphs` or `--images`).
 
 ## Options
 
@@ -75,8 +78,10 @@ image lists with `--no-imagelists` (only together with `--glyphs`).
 | `--include <mask>` / `--exclude <mask>` | Only / never convert DFMs whose name matches. |
 | `--allow-unknown-refs` | Also convert lists referenced from unknown or third-party properties. |
 | `--glyphs` | Also convert `TBitBtn`/`TSpeedButton` glyphs. |
-| `--no-imagelists` | Leave `TImageList` alone; only with `--glyphs`. |
+| `--images` | Also convert `TImage` pictures into `TVirtualImage` controls. |
+| `--no-imagelists` | Leave `TImageList` alone; only with `--glyphs` or `--images`. |
 | `--force-glyph <Form.Button>` | Convert a reviewed button despite code uses (`glyph-changed-in-code`, `passed-in-code`). |
+| `--force-image <Form.Image>` | Convert a reviewed image despite code uses (`image-used-in-code`). |
 
 Exit codes: `0` no errors, `1` conversion or verification errors, `2` usage or fatal error.
 
@@ -95,7 +100,7 @@ not count that call as a blocking code use. Render again after a DPI change (`Sc
   the same form (action lists without `Images`, actions of another form or data module), action-linked
   speed buttons whose `GroupIndex` differs from the action's, buttons whose action gets an image in code,
   buttons that already have `Images` or a `Kind`, and classes other than `TBitBtn`/`TSpeedButton`.
-- `TImage` pictures.
+- `TImage` pictures with `Stretch = True`, animated GIFs, and images whose picture code changes at runtime.
 - Binary DFMs and lists inherited through visual form inheritance.
 
 These stay legacy bitmaps; the runtime `THighDpiAdjuster` in `MaxLogic.vcl.highDpi.pas` can still scale
