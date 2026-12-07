@@ -11,7 +11,8 @@ uses
 /// Gives a single-colour symbol a new colour: every pixel of every source image of the
 /// item named aName gets the RGB value of aColor; the alpha channel stays as it is.
 /// Use it for black line symbols that must follow the text colour (contrast themes,
-/// dark styles). Sources that are not 32-bit PNG images with alpha are left unchanged.
+/// dark styles). Sources that are not 8-bit-per-channel PNG images with alpha (other
+/// PNG types, BMP, JPEG, ICO, empty sources) are left unchanged.
 /// Returns False when the collection has no item of that name.
 /// </summary>
 function RecolorImageCollectionItem(aCollection: TImageCollection; const aName: string;
@@ -45,6 +46,8 @@ begin
   for i := 0 to lItem.SourceImages.Count - 1 do
   begin
     lSource := lItem.SourceImages[i];
+    if lSource.Image.Empty or (lSource.Image.ImageFormat <> wifPng) then
+      Continue;
     lPng := TPngImage.Create;
     lStream := TMemoryStream.Create;
     try

@@ -31,6 +31,8 @@ type
     procedure UnknownNameReturnsFalseAndChangesNothing;
     [Test]
     procedure SourceWithoutAlphaIsLeftUnchanged;
+    [Test]
+    procedure NonPngSourceIsLeftUnchanged;
   end;
 
 implementation
@@ -239,6 +241,47 @@ begin
   finally
     lPng.Free;
   end;
+end;
+
+procedure TImageCollectionToolsTests.NonPngSourceIsLeftUnchanged;
+var
+  lItem: TImageCollectionItem;
+  lBmp: Vcl.Graphics.TBitmap;
+  lStream: TMemoryStream;
+  lBefore, lAfter: TBytes;
+  lIndex: Integer;
+begin
+  lItem := fCollection.Images.Add;
+  lItem.Name := cName;
+  lBmp := Vcl.Graphics.TBitmap.Create;
+  lStream := TMemoryStream.Create;
+  try
+    lBmp.SetSize(16, 16);
+    lBmp.Canvas.Brush.Color := clBlack;
+    lBmp.Canvas.FillRect(Rect(0, 0, 16, 16));
+    lBmp.SaveToStream(lStream);
+    lStream.Position := 0;
+    lItem.SourceImages.Add.Image.LoadFromStream(lStream);
+  finally
+    lStream.Free;
+    lBmp.Free;
+  end;
+  lItem.SourceImages.Add; // empty source
+  Assert.AreEqual(Ord(wifBmp), Ord(lItem.SourceImages[0].Image.ImageFormat), 'test setup: BMP source');
+  lBefore := SourceBytes(lItem, 0);
+
+  Assert.IsTrue(RecolorImageCollectionItem(fCollection, cName, clRed));
+
+  // Change sorts the sources by size, so find them by content
+  Assert.AreEqual(2, lItem.SourceImages.Count, 'source count');
+  if lItem.SourceImages[0].Image.Empty then
+    lIndex := 1
+  else
+    lIndex := 0;
+  Assert.IsTrue(lItem.SourceImages[1 - lIndex].Image.Empty, 'empty source changed');
+  lAfter := SourceBytes(lItem, lIndex);
+  Assert.AreEqual(Length(lBefore), Length(lAfter), 'BMP source size changed');
+  Assert.IsTrue(CompareMem(@lBefore[0], @lAfter[0], Length(lBefore)), 'BMP source changed');
 end;
 
 initialization
