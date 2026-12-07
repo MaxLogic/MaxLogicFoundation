@@ -393,6 +393,9 @@ begin
     Assert.IsTrue(DecodeImagePixels(lReference, lWidth, lHeight, lRefPixels));
     Assert.IsTrue(DecodeImagePixels(SourceBytes(lItem, 3), lWidth, lHeight, lPixels));
     Assert.AreEqual(ImagePixelHash(32, 32, lRefPixels), ImagePixelHash(lWidth, lHeight, lPixels));
+    // a TVirtualImageList at 200 % (32 px) and 150 % (24 px) draws through GetSourceImage: it gets the exact source
+    Assert.AreSame(lItem.SourceImages[3].Image, lCollection.GetSourceImage(0, 32, 32));
+    Assert.AreSame(lItem.SourceImages[2].Image, lCollection.GetSourceImage(0, 24, 24));
     // the unmapped item keeps its single source
     Assert.AreEqual('other', lCollection.Images[1].Name);
     Assert.AreEqual(1, lCollection.Images[1].SourceImages.Count);
