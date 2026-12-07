@@ -3658,7 +3658,8 @@ begin
       lRoutine := lUnit.TokenText(lScan - 1);
     if SameText(lRoutine, 'Assigned') or SameText(lRoutine, 'FreeAndNil') then
       Exit;
-    // THighDpiAdjuster.RenderButtonImage reads Images/ImageIndex and works for converted buttons
+    // RenderButtonImage (MaxLogic.Vcl.ButtonImage or THighDpiAdjuster) reads Images/ImageIndex and works
+    // for converted buttons
     if SameText(lRoutine, 'RenderButtonImage') then
     begin
       lFinding.AddNote(Format('%s: %s passed to RenderButtonImage', [lWhere, aCandidate.fObj.Name]));

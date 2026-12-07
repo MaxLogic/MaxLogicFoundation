@@ -89,9 +89,9 @@ Exit codes: `0` no errors, `1` conversion or verification errors, `2` usage or f
 
 Code must not read `Glyph` from a converted button; it is empty afterwards. When code needs the picture
 as a bitmap (for example `TAdvStringGrid.AddBitButton`, which only takes a `TBitmap`), call
-`THighDpiAdjuster.RenderButtonImage(Button, Bitmap, BackgroundColor)` from `MaxLogic.vcl.highDpi`. It renders
-the current image at the button's current scale, before and after a conversion, and the converter does
-not count that call as a blocking code use. Render again after a DPI change (`ScaleForPPI`,
+`RenderButtonImage(Button, Bitmap, BackgroundColor)` from `MaxLogic.Vcl.ButtonImage`. It renders the
+current image (a converted button at its current scale, a legacy glyph unscaled), before and after a
+conversion, and the converter does not count that call as a blocking code use. Render again after a DPI change (`ScaleForPPI`,
 `DoAfterMonitorDpiChanged`).
 
 ## Not handled (yet)

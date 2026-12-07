@@ -26,6 +26,8 @@ begin
   UseControl(aForm.btnQualifiedPass);
   // reads what the button shows, also after a conversion
   THighDpiAdjuster.RenderButtonImage(aForm.btnHandler, nil, 0);
+  // the same through MaxLogic.Vcl.ButtonImage, without the runtime adjuster
+  RenderButtonImage(aForm.btnShared, nil, 0);
 end;
 
 procedure TouchOther(aOther: TUnrelatedForm);

@@ -25,7 +25,9 @@ uses
   MaxLogic.Vcl.UiScale in '..\MaxLogic.Vcl.UiScale.pas',
   MaxLogic.Vcl.UiScale.Tests in 'unit\MaxLogic.Vcl.UiScale.Tests.pas',
   MaxLogic.Vcl.ImageCollectionTools in '..\MaxLogic.Vcl.ImageCollectionTools.pas',
-  MaxLogic.Vcl.ImageCollectionTools.Tests in 'unit\MaxLogic.Vcl.ImageCollectionTools.Tests.pas';
+  MaxLogic.Vcl.ImageCollectionTools.Tests in 'unit\MaxLogic.Vcl.ImageCollectionTools.Tests.pas',
+  MaxLogic.Vcl.ButtonImage in '..\MaxLogic.Vcl.ButtonImage.pas',
+  MaxLogic.Vcl.ButtonImage.Tests in 'unit\MaxLogic.Vcl.ButtonImage.Tests.pas';
 
 // The project resource carries the Common Controls 6 manifest that the image-list converter tests need.
 {$R MaxLogic.Vcl.Tests.res}

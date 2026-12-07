@@ -167,7 +167,7 @@ A button is skipped, with the reason in the report, when:
 | Reason key | Rule |
 | --- | --- |
 | `glyph-changed-in-code` | Code uses a glyph or image member of the button (`Glyph`, `NumGlyphs`, `CopyImage`, `Images`, `ImageIndex`, `Kind`, `Action`, `Assign` and the like), or changes `Glyph`/`NumGlyphs` on an expression the tool cannot attribute, for example `TSpeedButton(Sender).Glyph`; the latter blocks every button of the form. |
-| `passed-in-code` | The button, also as `Form.Button`, is assigned to a variable or passed to a routine other than `Assigned`/`FreeAndNil`, `THighDpiAdjuster.RenderButtonImage` or an event handler of the form (`btnOkClick(btnOk)`, an `On*` value in the DFM of the form or a descendant). Assigning it to `ActiveControl` or `FocusControl` is allowed. |
+| `passed-in-code` | The button, also as `Form.Button`, is assigned to a variable or passed to a routine other than `Assigned`/`FreeAndNil`, `RenderButtonImage` (`MaxLogic.Vcl.ButtonImage`, or the older `THighDpiAdjuster.RenderButtonImage`) or an event handler of the form (`btnOkClick(btnOk)`, an `On*` value in the DFM of the form or a descendant). Assigning it to `ActiveControl` or `FocusControl` is allowed. |
 | `action-linked` | The button has an `Action` whose action list has no shareable `TVirtualImageList` on the same form (see above). |
 | `has-images` | The button already stores `Images`, an image index or name, or a `Kind`. |
 | `glyph-geometry` | The bitmap cannot be read, or its width is not a multiple of `NumGlyphs`. |
@@ -181,8 +181,9 @@ as the form class or a descendant, a name without a declaration in that unit, or
 conditional (`{$IFDEF X} TForm1 = class(TBaseForm) {$ELSE} TForm1 = class(TForm) {$ENDIF}`) is supported.
 
 Code that needs the picture a button shows, for example to hand it to a grid cell button, should call
-`THighDpiAdjuster.RenderButtonImage` instead of reading `Glyph`: it works before and after a conversion,
-renders at the button's current scale and returns an independent bitmap. A button passed to it stays
+`RenderButtonImage` from `MaxLogic.Vcl.ButtonImage` instead of reading `Glyph`: it works before and after a
+conversion, renders a converted button at its current scale and returns an independent bitmap. It does not
+need the runtime adjuster; `THighDpiAdjuster.RenderButtonImage` converts a legacy glyph first and then calls it. A button passed to it stays
 convertible. After reviewing other code uses, convert a button with `--force-glyph`.
 
 Each new list goes through the verification above, against an image list built from the legacy glyph the

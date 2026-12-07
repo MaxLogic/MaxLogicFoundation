@@ -1105,6 +1105,7 @@ begin
     // the same name on a parameter of another form class is not this button
     lFinding := FindFindingIn(lResult, 'btnShared');
     Assert.AreEqual(icsConvertible, lFinding.Status, lFinding.ErrorMessage + lFinding.Details.Text);
+    Assert.IsTrue(ContainsText(lFinding.Notes.Text, 'btnShared passed to RenderButtonImage'), lFinding.Notes.Text);
     // btnHandlerClick(btnHandler): the VCL passes the button to its own event handler anyway
     lFinding := FindFindingIn(lResult, 'btnHandler');
     Assert.AreEqual(icsConvertible, lFinding.Status, lFinding.ErrorMessage + lFinding.Details.Text);

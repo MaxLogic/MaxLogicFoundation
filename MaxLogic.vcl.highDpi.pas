@@ -192,7 +192,7 @@ uses
   maxLogic.QuickPixel,
   System.Math, System.StrUtils,
   AutoFree, maxLogic.RTTIHelper, System.Hash,
-  pngImage, System.Rtti, Maxlogic.GdiUtils;
+  pngImage, System.Rtti, Maxlogic.GdiUtils, MaxLogic.Vcl.ButtonImage;
 
 type
   OpenControl = class(TControl)
@@ -251,23 +251,6 @@ end;
 class function THighDpiAdjuster.RenderButtonImage(aButton: TControl; aBitmap: TBitmap;
   aBackground: TColor): boolean;
 
-  procedure ReadButton(out aImages: TCustomImageList; out aIndex: integer; out aGlyph: TBitmap;
-    out aNumGlyphs: integer);
-  begin
-    if aButton is TSpeedButton then
-    begin
-      aImages := TSpeedButton(aButton).Images;
-      aIndex := TSpeedButton(aButton).ImageIndex;
-      aGlyph := TSpeedButton(aButton).Glyph;
-      aNumGlyphs := TSpeedButton(aButton).NumGlyphs;
-    end else begin
-      aImages := TBitBtn(aButton).Images;
-      aIndex := TBitBtn(aButton).ImageIndex;
-      aGlyph := TBitBtn(aButton).Glyph;
-      aNumGlyphs := TBitBtn(aButton).NumGlyphs;
-    end;
-  end;
-
   function MarkedAsNonScalable: boolean;
   var
     lControl: TControl;
@@ -284,51 +267,21 @@ class function THighDpiAdjuster.RenderButtonImage(aButton: TControl; aBitmap: TB
     Result := False;
   end;
 
-var
-  lImages: TCustomImageList;
-  lIndex, lNumGlyphs, w: integer;
-  lGlyph, lFirst: TBitmap;
+  function HasLegacyGlyphOnly: boolean;
+  begin
+    if aButton is TSpeedButton then
+      Result := (TSpeedButton(aButton).Images = nil) and (not TSpeedButton(aButton).Glyph.Empty)
+    else if aButton is TBitBtn then
+      Result := (TBitBtn(aButton).Images = nil) and (not TBitBtn(aButton).Glyph.Empty)
+    else
+      Result := False;
+  end;
+
 begin
-  Result := False;
-  aBitmap.SetSize(0, 0);
-  if not ((aButton is TSpeedButton) or (aButton is TBitBtn)) then
-    exit;
-
-  ReadButton(lImages, lIndex, lGlyph, lNumGlyphs);
-  if (lImages = nil) and (not lGlyph.Empty) and (not MarkedAsNonScalable) then
-  begin
+  // the adjuster converts a legacy glyph first, so the image follows the scale of the button
+  if HasLegacyGlyphOnly and (not MarkedAsNonScalable) then
     Singelton.AdjustComponent(aButton, nil);
-    ReadButton(lImages, lIndex, lGlyph, lNumGlyphs);
-  end;
-
-  aBitmap.PixelFormat := pf24bit;
-  if (lImages <> nil) and (lIndex >= 0) and (lIndex < lImages.Count) then
-  begin
-    aBitmap.SetSize(lImages.Width, lImages.Height);
-    aBitmap.Canvas.Brush.Color := aBackground;
-    aBitmap.Canvas.FillRect(Rect(0, 0, aBitmap.Width, aBitmap.Height));
-    lImages.Draw(aBitmap.Canvas, 0, 0, lIndex, True);
-    Result := True;
-  end else if not lGlyph.Empty then
-  begin
-    // the first sub-glyph on aBackground; like the VCL, its bottom-left pixel is the transparent colour
-    w := lGlyph.Width div Max(1, lNumGlyphs);
-    aBitmap.SetSize(w, lGlyph.Height);
-    aBitmap.Canvas.Brush.Color := aBackground;
-    aBitmap.Canvas.FillRect(Rect(0, 0, w, lGlyph.Height));
-    lFirst := TBitmap.Create;
-    try
-      lFirst.PixelFormat := pf24bit;
-      lFirst.SetSize(w, lGlyph.Height);
-      lFirst.Canvas.CopyRect(Rect(0, 0, w, lGlyph.Height), lGlyph.Canvas, Rect(0, 0, w, lGlyph.Height));
-      lFirst.TransparentColor := lFirst.Canvas.Pixels[0, lFirst.Height - 1];
-      lFirst.Transparent := True;
-      aBitmap.Canvas.Draw(0, 0, lFirst);
-    finally
-      lFirst.Free;
-    end;
-    Result := True;
-  end;
+  Result := MaxLogic.Vcl.ButtonImage.RenderButtonImage(aButton, aBitmap, aBackground);
 end;
 
 class function THighDpiAdjuster.GetMarker(c: TComponent): THighDpiMarker;

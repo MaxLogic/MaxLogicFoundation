@@ -29,11 +29,7 @@ type
     [Test]
     procedure ConvertedButtonStillRenders;
     [Test]
-    procedure RenderedBitmapIsAnIndependentCopy;
-    [Test]
     procedure NonScalableButtonKeepsItsGlyph;
-    [Test]
-    procedure ButtonWithoutImageRendersNothing;
   end;
 
 implementation
@@ -266,24 +262,6 @@ begin
   Assert.AreEqual<TColor>(cBackground, ColorToRGB(lBitmap.Canvas.Pixels[0, 15]));
 end;
 
-procedure TRenderButtonImageTests.RenderedBitmapIsAnIndependentCopy;
-var
-  g: TGarbos;
-  lForm: TForm;
-  lButton: TSpeedButton;
-  lBitmap: TBitmap;
-begin
-  GC(lForm, CreateScaledForm(96, lButton), g);
-  GC(lBitmap, TBitmap.Create, g);
-  THighDpiAdjuster.MarkAsNonScalable(lButton);
-  Assert.IsTrue(THighDpiAdjuster.RenderButtonImage(lButton, lBitmap, cBackground));
-
-  lButton.Glyph := nil;
-
-  Assert.AreEqual<Integer>(16, lBitmap.Width, 'clearing the glyph must not clear the rendered copy');
-  Assert.AreEqual<TColor>(cGlyphColor, ColorToRGB(lBitmap.Canvas.Pixels[8, 8]));
-end;
-
 procedure TRenderButtonImageTests.NonScalableButtonKeepsItsGlyph;
 var
   g: TGarbos;
@@ -305,24 +283,6 @@ begin
   Assert.AreEqual<TColor>(cBackground, ColorToRGB(lBitmap.Canvas.Pixels[0, 15]),
     'the transparent colour of the glyph becomes the requested background');
   Assert.AreEqual<TColor>(cBackground, ColorToRGB(lBitmap.Canvas.Pixels[15, 0]));
-end;
-
-procedure TRenderButtonImageTests.ButtonWithoutImageRendersNothing;
-var
-  g: TGarbos;
-  lForm: TForm;
-  lButton: TBitBtn;
-  lBitmap: TBitmap;
-begin
-  GC(lForm, TForm.CreateNew(nil), g);
-  GC(lBitmap, TBitmap.Create, g);
-  lBitmap.SetSize(4, 4);
-  lButton := TBitBtn.Create(lForm);
-  lButton.Parent := lForm;
-
-  Assert.IsFalse(THighDpiAdjuster.RenderButtonImage(lButton, lBitmap, cBackground));
-  Assert.AreEqual<Integer>(0, lBitmap.Width);
-  Assert.IsFalse(THighDpiAdjuster.RenderButtonImage(lForm, lBitmap, cBackground), 'not a button');
 end;
 
 initialization
