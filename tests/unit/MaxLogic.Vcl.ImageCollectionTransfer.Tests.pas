@@ -945,7 +945,7 @@ end;
 
 procedure TImageCollectionTransferTests.NonAsciiIdentifierInAnsiDfmIsRead;
 begin
-  // Delphi identifiers may contain letters such as Ö; the tokenizer must read them as one identifier
+  // Delphi identifiers may contain letters such as O-umlaut (#$00D6); the tokenizer must read them as one identifier
   CheckBlockEndIsFound('    Caption = ''Before''', '    Caption = ''Before'''#13#10'    OnClick = Btn'#$00D6'ffnenClick');
 end;
 
