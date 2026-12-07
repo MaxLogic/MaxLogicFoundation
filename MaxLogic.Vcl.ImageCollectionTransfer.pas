@@ -372,6 +372,12 @@ type
     FirstLine: Integer;
     LastLine: Integer;
     Indent: string;
+    /// <summary>" [n]" when the header has a child position, as a descendant form writes it.</summary>
+    OrderModifier: string;
+    /// <summary>The block sets Images itself (matters for inherited and inline blocks).</summary>
+    HasImages: Boolean;
+    /// <summary>Why the block cannot be read or replaced line by line; empty when it can.</summary>
+    Problem: string;
   end;
 
 function IsBinaryDfm(const aBytes: TBytes): Boolean;
@@ -417,111 +423,226 @@ begin
   Result := string.Join(aLineBreak, aLines);
 end;
 
-// a component header line: "object|inherited|inline [Name: ]Class [n]"
-function IsComponentHeader(const aTrimmed: string): Boolean;
+// Finds the TImageCollection components of a text DFM by walking its tokens with the RTL TParser, along the
+// grammar of ObjectTextToBinary, so layout (indentation, line breaks, "end >", "item [0]") does not matter.
+// A block is usable when its header is the first token on its line, its "end" the last token on its line and it
+// holds no components: then lines FirstLine..LastLine are exactly the collection. Otherwise Problem says why,
+// and the caller must leave the DFM unchanged. Returns False with aError when the DFM does not parse.
+function FindCollectionBlocks(const aLines: TArray<string>; out aBlocks: TArray<TCollectionBlock>;
+  out aError: string): Boolean;
 var
-  lRest: string;
-begin
-  Result := False;
-  for var lKeyword in ['object ', 'inherited ', 'inline '] do
-    if StartsText(lKeyword, aTrimmed) then
-    begin
-      lRest := TrimLeft(Copy(aTrimmed, Length(lKeyword) + 1, MaxInt));
-      // a property that happens to be called like the keyword ("Inline = True") is no header
-      Exit((lRest <> '') and (lRest[1] <> '='));
-    end;
-end;
+  lParser: TParser;
+  lInput: TBytesStream;
+  lSink: TMemoryStream;
+  lFormat: TFormatSettings;
+  lBlocks: TArray<TCollectionBlock>;
 
-// the start of a collection item inside "<...>"
-function IsItemStart(const aTrimmed: string): Boolean;
-begin
-  Result := SameText(aTrimmed, 'item') or StartsText('item [', aTrimmed);
-end;
-
-// "end" of a component or an item; "end>" also closes the item list
-function IsEndLine(const aTrimmed: string): Boolean;
-begin
-  Result := SameText(aTrimmed, 'end') or StartsText('end>', aTrimmed);
-end;
-
-// object/inherited/inline <Name>: TImageCollection ... end. The block ends where the nesting of collection
-// items against their "end" lines returns to zero, so indentation does not matter. Lines of binary data,
-// strings and other values never start with these keywords. A block without its own end (it reaches a
-// component header first, or the file ends) gets LastLine = -1 and must be reported by the caller.
-function FindCollectionBlocks(const aLines: TArray<string>): TArray<TCollectionBlock>;
-var
-  i, j, lColon, lDepth: Integer;
-  lTrim, lHead, lClass, lLine: string;
-  lBlock: TCollectionBlock;
-begin
-  Result := nil;
-  for i := 0 to High(aLines) do
+  function LeadingBlanks(aLine: Integer): Integer;
   begin
-    lTrim := TrimLeft(aLines[i]);
-    lColon := Pos(':', lTrim);
-    if lColon = 0 then
-      Continue;
-    lHead := Trim(Copy(lTrim, 1, lColon - 1));
-    lClass := Trim(Copy(lTrim, lColon + 1, MaxInt));
-    if Pos(' [', lClass) > 0 then
-      lClass := Trim(Copy(lClass, 1, Pos(' [', lClass) - 1));
-    if not SameText(lClass, 'TImageCollection') then
-      Continue;
+    Result := Length(aLines[aLine]) - Length(TrimLeft(aLines[aLine]));
+  end;
+
+  function TokenIsFirstOnLine: Boolean;
+  begin
+    // LinePos counts bytes; the leading blanks are ASCII, so bytes and characters agree
+    Result := lParser.LinePos = LeadingBlanks(lParser.SourceLine - 1);
+  end;
+
+  procedure SkipOrderModifier;
+  begin
+    if lParser.Token = '[' then
+    begin
+      lParser.NextToken;
+      lParser.CheckToken(toInteger);
+      lParser.NextToken;
+      lParser.CheckToken(']');
+      lParser.NextToken;
+    end;
+  end;
+
+  function SkipProperty: string; forward;
+
+  procedure SkipValue;
+  begin
+    if CharInSet(lParser.Token, [System.Classes.toString, toWString]) then
+    begin
+      while lParser.NextToken = '+' do
+      begin
+        lParser.NextToken;
+        if not CharInSet(lParser.Token, [System.Classes.toString, toWString]) then
+          lParser.CheckToken(System.Classes.toString);
+      end;
+      Exit;
+    end;
+    case lParser.Token of
+      toSymbol:
+        // a component reference such as Frame1.Images; TokenComponentIdent reads past the dots
+        lParser.TokenComponentIdent;
+      toInteger, toFloat:
+        ;
+      '[':
+        begin
+          lParser.NextToken;
+          if lParser.Token <> ']' then
+            while True do
+            begin
+              if not CharInSet(lParser.Token, [toInteger, System.Classes.toString, toWString]) then
+                lParser.CheckToken(toSymbol);
+              if lParser.NextToken = ']' then
+                Break;
+              lParser.CheckToken(',');
+              lParser.NextToken;
+            end;
+        end;
+      '(':
+        begin
+          lParser.NextToken;
+          while lParser.Token <> ')' do
+            SkipValue;
+        end;
+      '{':
+        begin
+          lSink.Clear;
+          lParser.HexToBinary(lSink);
+        end;
+      '<':
+        begin
+          lParser.NextToken;
+          while lParser.Token <> '>' do
+          begin
+            lParser.CheckTokenSymbol('item');
+            lParser.NextToken;
+            SkipOrderModifier;
+            while not lParser.TokenSymbolIs('end') do
+              SkipProperty;
+            lParser.NextToken;
+          end;
+        end;
+    else
+      lParser.ErrorStr('invalid property value');
+    end;
+    lParser.NextToken;
+  end;
+
+  // returns the property name
+  function SkipProperty: string;
+  begin
+    lParser.CheckToken(toSymbol);
+    Result := lParser.TokenString;
+    lParser.NextToken;
+    while lParser.Token = '.' do
+    begin
+      lParser.NextToken;
+      lParser.CheckToken(toSymbol);
+      Result := Result + '.' + lParser.TokenString;
+      lParser.NextToken;
+    end;
+    lParser.CheckToken('=');
+    lParser.NextToken;
+    SkipValue;
+  end;
+
+  procedure WalkObject;
+  var
+    lBlock: TCollectionBlock;
+    lClass: string;
+    lHeaderFirst, lEndLast, lHasChildren: Boolean;
+  begin
     lBlock := Default(TCollectionBlock);
-    if StartsText('object ', lHead) then
-      lBlock.Keyword := 'object'
-    else if StartsText('inherited ', lHead) then
+    if lParser.TokenSymbolIs('INHERITED') then
       lBlock.Keyword := 'inherited'
-    else if StartsText('inline ', lHead) then
+    else if lParser.TokenSymbolIs('INLINE') then
       lBlock.Keyword := 'inline'
     else
-      Continue;
-    lBlock.Name := Trim(Copy(lHead, Length(lBlock.Keyword) + 1, MaxInt));
-    lBlock.Indent := Copy(aLines[i], 1, Length(aLines[i]) - Length(lTrim));
-    lBlock.FirstLine := i;
-    lBlock.LastLine := -1;
-    lDepth := 1;
-    for j := i + 1 to High(aLines) do
     begin
-      lLine := Trim(aLines[j]);
-      // a collection owns no components: a header here means its own end is missing
-      if IsComponentHeader(lLine) then
-        Break;
-      if IsItemStart(lLine) then
-        Inc(lDepth)
-      else if IsEndLine(lLine) then
+      lParser.CheckTokenSymbol('OBJECT');
+      lBlock.Keyword := 'object';
+    end;
+    lBlock.FirstLine := lParser.SourceLine - 1;
+    lHeaderFirst := TokenIsFirstOnLine;
+    lParser.NextToken;
+    lParser.CheckToken(toSymbol);
+    lClass := lParser.TokenString;
+    if lParser.NextToken = ':' then
+    begin
+      lParser.NextToken;
+      lParser.CheckToken(toSymbol);
+      lBlock.Name := lClass;
+      lClass := lParser.TokenString;
+      lParser.NextToken;
+    end;
+    if lParser.Token = '[' then
+    begin
+      lParser.NextToken;
+      lParser.CheckToken(toInteger);
+      lBlock.OrderModifier := Format(' [%d]', [lParser.TokenInt]);
+      lParser.NextToken;
+      lParser.CheckToken(']');
+      lParser.NextToken;
+    end;
+    while not lParser.TokenSymbolIs('END') and not lParser.TokenSymbolIs('OBJECT') and
+      not lParser.TokenSymbolIs('INHERITED') and not lParser.TokenSymbolIs('INLINE') do
+      if SameText(SkipProperty, 'Images') then
+        lBlock.HasImages := True;
+    lHasChildren := False;
+    while not lParser.TokenSymbolIs('END') do
+    begin
+      lHasChildren := True;
+      WalkObject;
+    end;
+    lBlock.LastLine := lParser.SourceLine - 1;
+    lParser.NextToken;
+    lEndLast := (lParser.Token = toEOF) or (lParser.SourceLine - 1 > lBlock.LastLine);
+    if not SameText(lClass, 'TImageCollection') then
+      Exit;
+    lBlock.Indent := Copy(aLines[lBlock.FirstLine], 1, LeadingBlanks(lBlock.FirstLine));
+    if lHasChildren then
+      lBlock.Problem := 'the collection block contains components'
+    else if not lHeaderFirst then
+      lBlock.Problem := 'the collection header does not start its line'
+    else if not lEndLast then
+      lBlock.Problem := 'the end of the collection block shares its line with the next component';
+    lBlocks := lBlocks + [lBlock];
+  end;
+
+begin
+  aBlocks := nil;
+  aError := '';
+  lBlocks := nil;
+  // TParser counts lines at LF; a CRLF file with a stray LF would shift the line numbers
+  for var i := 0 to High(aLines) do
+    if Pos(#10, aLines[i]) > 0 then
+    begin
+      aError := Format('line %d: mixed line breaks', [i + 1]);
+      Exit(False);
+    end;
+  lFormat := FormatSettings;
+  lFormat.DecimalSeparator := '.';
+  lInput := TBytesStream.Create(TEncoding.UTF8.GetBytes(string.Join(#10, aLines)));
+  lSink := TMemoryStream.Create;
+  lParser := TParser.Create(lInput, lFormat);
+  try
+    try
+      WalkObject;
+      aBlocks := lBlocks;
+      Result := True;
+    except
+      on e: Exception do
       begin
-        Dec(lDepth);
-        if lDepth = 0 then
-        begin
-          // the component closes with a plain "end"; "end>" here means the text is broken
-          if SameText(lLine, 'end') then
-            lBlock.LastLine := j;
-          Break;
-        end;
+        aError := e.Message;
+        Result := False;
       end;
     end;
-    Result := Result + [lBlock];
+  finally
+    lParser.Free;
+    lSink.Free;
+    lInput.Free;
   end;
 end;
 
 function BlockText(const aLines: TArray<string>; const aBlock: TCollectionBlock): string;
 begin
   Result := string.Join(#13#10, aLines, aBlock.FirstLine, aBlock.LastLine - aBlock.FirstLine + 1);
-end;
-
-// an inherited or inline block that stores images itself (it overrides the ancestor's items)
-function BlockHasImages(const aLines: TArray<string>; const aBlock: TCollectionBlock): Boolean;
-var
-  lLine: string;
-begin
-  Result := False;
-  for var i := aBlock.FirstLine + 1 to aBlock.LastLine - 1 do
-  begin
-    lLine := LowerCase(aLines[i]).Replace(' ', '').Replace(#9, '');
-    if StartsStr('images=', lLine) or StartsStr('image.data=', lLine) then
-      Exit(True);
-  end;
 end;
 
 function TextToBinary(const aText: string; aBinary: TStream; out aError: string): Boolean;
@@ -781,6 +902,7 @@ end;
 procedure TImageCollectionExporter.ExportDfm(const aFileName: string);
 var
   lDfm: TDfmText;
+  lBlocks: TArray<TCollectionBlock>;
   lError, lRelative: string;
   lCollection: TImageCollection;
   lItem: TImageCollectionItem;
@@ -795,16 +917,21 @@ begin
     Exit;
   end;
   Inc(fDfmCount);
-  for var lBlock in FindCollectionBlocks(lDfm.Lines) do
+  if not FindCollectionBlocks(lDfm.Lines, lBlocks, lError) then
   begin
-    if lBlock.LastLine < 0 then
+    Error(Format('%s: the DFM does not parse: %s', [lRelative, lError]));
+    Exit;
+  end;
+  for var lBlock in lBlocks do
+  begin
+    if lBlock.Problem <> '' then
     begin
-      Error(Format('%s %s: the end of the collection block was not found', [lRelative, lBlock.Name]));
+      Error(Format('%s %s: %s', [lRelative, lBlock.Name, lBlock.Problem]));
       Continue;
     end;
     if lBlock.Keyword <> 'object' then
     begin
-      if BlockHasImages(lDfm.Lines, lBlock) then
+      if lBlock.HasImages then
         Error(Format('%s %s: an %s collection with images of its own is not supported',
           [lRelative, lBlock.Name, lBlock.Keyword]))
       else
@@ -1265,7 +1392,11 @@ begin
       Error(aFileName + ': ' + lError);
     Exit;
   end;
-  lBlocks := FindCollectionBlocks(lDfm.Lines);
+  if not FindCollectionBlocks(lDfm.Lines, lBlocks, lError) then
+  begin
+    Error(Format('%s: the DFM does not parse: %s', [aFileName, lError]));
+    Exit;
+  end;
   SetLength(lRowMatched, fRows.Count);
   lFailed := False;
   lCollections := TObjectList<TImageCollection>.Create(True);
@@ -1279,15 +1410,15 @@ begin
     begin
       lCollection := TImageCollection.Create(nil);
       lCollections.Add(lCollection);
-      if lBlocks[b].LastLine < 0 then
+      if lBlocks[b].Problem <> '' then
       begin
-        Error(Format('%s %s: the end of the collection block was not found', [aFileName, lBlocks[b].Name]));
+        Error(Format('%s %s: %s', [aFileName, lBlocks[b].Name, lBlocks[b].Problem]));
         lFailed := True;
         Continue;
       end;
       if lBlocks[b].Keyword <> 'object' then
       begin
-        if BlockHasImages(lDfm.Lines, lBlocks[b]) then
+        if lBlocks[b].HasImages then
         begin
           Error(Format('%s %s: an %s collection with images of its own is not supported',
             [aFileName, lBlocks[b].Name, lBlocks[b].Keyword]));
@@ -1422,8 +1553,8 @@ begin
       Exit;
     end;
 
-    // 3. replace the changed blocks, last first so earlier line numbers stay valid; the original header line
-    // stays, because a standalone collection streams without the child position ("[2]") of a descendant form
+    // 3. replace the changed blocks, last first so earlier line numbers stay valid; the header gets back the
+    // child position ("[2]") of a descendant form, which a standalone collection does not stream
     lNewLines := Copy(lDfm.Lines);
     for var b := High(lBlocks) downto 0 do
     begin
@@ -1440,7 +1571,7 @@ begin
           [aFileName, lBlocks[b].Name, Trim(lBlockLines[0])]));
         Exit;
       end;
-      lBlockLines[0] := lDfm.Lines[lBlocks[b].FirstLine];
+      lBlockLines[0] := lBlockLines[0] + lBlocks[b].OrderModifier;
       lNewLines := Copy(lNewLines, 0, lBlocks[b].FirstLine) + lBlockLines +
         Copy(lNewLines, lBlocks[b].LastLine + 1, MaxInt);
     end;
@@ -1457,9 +1588,19 @@ begin
     finally
       lCheck.Free;
     end;
-    for var lBlock in FindCollectionBlocks(lNewLines) do
-      if (lBlock.Keyword = 'object') and (lBlock.LastLine >= 0) then
+    if not FindCollectionBlocks(lNewLines, lBlocks, lError) then
+    begin
+      Error(Format('%s: the new DFM does not parse: %s', [aFileName, lError]));
+      Exit;
+    end;
+    for var lBlock in lBlocks do
+      if lBlock.Keyword = 'object' then
       begin
+        if lBlock.Problem <> '' then
+        begin
+          Error(Format('%s %s: the new block: %s', [aFileName, lBlock.Name, lBlock.Problem]));
+          Exit;
+        end;
         lCollection := TImageCollection.Create(nil);
         try
           if not LoadCollection(BlockText(lNewLines, lBlock), lCollection, lError) then

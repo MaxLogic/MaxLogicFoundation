@@ -286,9 +286,10 @@ all images grouped by size, the largest groups first, small symbols zoomed (3× 
 pictures larger than 240 px as thumbnails, the uses in the tooltip, and a dark-background switch. State-only
 images are listed in a separate section. DFM paths in the manifest are relative to `--base` (default: the
 current folder). Inherited and inline collection blocks are skipped, because only the ancestor stores images;
-one that stores images of its own, or a block whose closing `end` is not found, is reported as an error. A block
-ends where its `item`/`end` nesting closes, independent of indentation; a component header inside it means its
-own `end` is missing, because a collection owns no components. Two
+one that stores images of its own is reported as an error. The collection blocks are found by reading the DFM
+tokens along the grammar of `ObjectTextToBinary`, so indentation and spacing (`end >`, `item [0]`) do not matter;
+a DFM that does not parse is reported as an error. A collection block must start and end on its own lines and
+hold no components; otherwise it is reported as an error and its DFM is left alone. Two
 images with the same item name and the same 8-character hash prefix get the full hash in their file name.
 
 **Import** reads a mapping CSV. The first line names the columns `item` and `master`, optionally `dfm`;

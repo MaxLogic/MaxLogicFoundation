@@ -31,6 +31,7 @@ type
     function RunImport(const aOptions: TImageImportOptions; const aInput: string): TImageCollectionImporter;
     procedure CheckKeepsEncodingAndLines(aEncoding: TEncoding; const aLineBreak: string);
     procedure CheckBlockEndIsFound(const aOld, aNew: string);
+    procedure CheckBlockIsRejected(const aOld, aNew, aExpected: string);
   public
     [Setup]
     procedure Setup;
@@ -72,6 +73,18 @@ type
     procedure TabIndentedDfmIsImported;
     [Test]
     procedure BlockWithoutEndIsReported;
+    [Test]
+    procedure SpacedListEndIsRead;
+    [Test]
+    procedure ItemOrderModifierIsRead;
+    [Test]
+    procedure DottedComponentReferenceIsRead;
+    [Test]
+    procedure EndSharingItsLineWithTheNextComponentIsRejected;
+    [Test]
+    procedure CollectionWithAComponentInsideIsRejected;
+    [Test]
+    procedure InheritedBlockWithImagesOnTwoLinesIsRejected;
     [Test]
     procedure CollectionWithEventHandlerIsReportedAndKept;
     [Test]
@@ -223,6 +236,7 @@ function TImageCollectionTransferTests.LoadCollectionFromDfm(const aFileName: st
 var
   lLines: TArray<string>;
   lFirst, lLast, lFound, lDepth: Integer;
+  lLine: string;
   lInput: TBytesStream;
   lBinary: TMemoryStream;
 begin
@@ -243,9 +257,10 @@ begin
     end else if lFirst >= 0 then
     begin
       // items open with "item" and close with "end" or "end>"; the collection closes with "end"
-      if lLines[i].Trim = 'item' then
+      lLine := lLines[i].Replace(' ', '').Replace(#9, '');
+      if (lLine = 'item') or lLine.StartsWith('item[') then
         Inc(lDepth)
-      else if (lLines[i].Trim = 'end') or lLines[i].Trim.StartsWith('end>') then
+      else if (lLine = 'end') or lLine.StartsWith('end>') then
         Dec(lDepth);
       if lDepth = 0 then
       begin
@@ -850,14 +865,14 @@ begin
     lExporter.AddInput(lFile);
     lExporter.Execute;
     Assert.AreEqual(1, lExporter.ErrorCount, lExporter.Messages.Text);
-    Assert.Contains(lExporter.Messages.Text, 'end of the collection block was not found');
+    Assert.Contains(lExporter.Messages.Text, 'the DFM does not parse');
   finally
     lExporter.Free;
   end;
   WriteSvgMaster('print.svg');
   lImporter := RunImport(ImportOptions(WriteMapping('item,master'#13#10'print,print.svg'#13#10), True), lFile);
   try
-    Assert.Contains(lImporter.Messages.Text, 'end of the collection block was not found');
+    Assert.Contains(lImporter.Messages.Text, 'the DFM does not parse');
     Assert.AreEqual(0, lImporter.ChangedFiles.Count);
   finally
     lImporter.Free;
@@ -893,6 +908,89 @@ begin
     lImporter.Free;
   end;
   Assert.IsTrue(SameBytes(TFile.ReadAllBytes(lFile), lBefore), 'the DFM must stay unchanged');
+end;
+
+procedure TImageCollectionTransferTests.SpacedListEndIsRead;
+begin
+  CheckBlockEndIsFound('end>', 'end >');
+end;
+
+procedure TImageCollectionTransferTests.ItemOrderModifierIsRead;
+begin
+  CheckBlockEndIsFound('item'#13#10, 'item [0]'#13#10);
+end;
+
+procedure TImageCollectionTransferTests.DottedComponentReferenceIsRead;
+begin
+  // as in an action list whose Images point into another form: Images = BasicMasterView.BasicImages
+  CheckBlockEndIsFound('    Caption = ''Before''', '    Caption = ''Before'''#13#10'    Images = OtherForm.Images');
+end;
+
+// exports and imports a DFM whose text got aOld replaced by aNew; both must report aExpected and change nothing
+procedure TImageCollectionTransferTests.CheckBlockIsRejected(const aOld, aNew, aExpected: string);
+var
+  lFile, lText: string;
+  lBefore: TBytes;
+  lExporter: TImageCollectionExporter;
+  lImporter: TImageCollectionImporter;
+begin
+  lFile := WriteDfm('Reject.dfm', CollectionText('RejectImages', ['print'], [MakePng(16, 16, $FF00FF00)]));
+  lText := TFile.ReadAllText(lFile);
+  Assert.Contains(lText, aOld);
+  TFile.WriteAllText(lFile, lText.Replace(aOld, aNew), TEncoding.ANSI);
+  lBefore := TFile.ReadAllBytes(lFile);
+  lExporter := TImageCollectionExporter.Create(fDir);
+  try
+    lExporter.AddInput(lFile);
+    lExporter.Execute;
+    Assert.AreEqual(1, lExporter.ErrorCount, lExporter.Messages.Text);
+    Assert.Contains(lExporter.Messages.Text, aExpected);
+    Assert.AreEqual(0, lExporter.Images.Count);
+  finally
+    lExporter.Free;
+  end;
+  WriteSvgMaster('print.svg');
+  lImporter := RunImport(ImportOptions(WriteMapping('item,master'#13#10'print,print.svg'#13#10), True), lFile);
+  try
+    Assert.Contains(lImporter.Messages.Text, aExpected);
+    Assert.AreEqual(0, lImporter.ChangedFiles.Count);
+  finally
+    lImporter.Free;
+  end;
+  Assert.IsTrue(SameBytes(TFile.ReadAllBytes(lFile), lBefore), 'the DFM must stay unchanged');
+end;
+
+procedure TImageCollectionTransferTests.EndSharingItsLineWithTheNextComponentIsRejected;
+begin
+  // Delphi reads this, but replacing the block's lines would take the button's header with it
+  CheckBlockIsRejected('  end'#13#10'  object ButtonAfter', '  end object ButtonAfter',
+    'shares its line with the next component');
+end;
+
+procedure TImageCollectionTransferTests.CollectionWithAComponentInsideIsRejected;
+begin
+  CheckBlockIsRejected('  end'#13#10'  object ButtonAfter', '    object Inner: TButton'#13#10'    end'#13#10 +
+    '  end'#13#10'  object ButtonAfter', 'contains components');
+end;
+
+procedure TImageCollectionTransferTests.InheritedBlockWithImagesOnTwoLinesIsRejected;
+var
+  lFile, lText: string;
+  lExporter: TImageCollectionExporter;
+begin
+  lFile := WriteDfm('Inh.dfm', CollectionText('InhImages', ['print'], [MakePng(16, 16, $FF00FF00)]));
+  lText := TFile.ReadAllText(lFile).Replace('object InhImages', 'inherited InhImages').Replace('Images = <',
+    'Images'#13#10'      = <');
+  TFile.WriteAllText(lFile, lText, TEncoding.ANSI);
+  lExporter := TImageCollectionExporter.Create(fDir);
+  try
+    lExporter.AddInput(lFile);
+    lExporter.Execute;
+    Assert.AreEqual(1, lExporter.ErrorCount, lExporter.Messages.Text);
+    Assert.Contains(lExporter.Messages.Text, 'images of its own');
+  finally
+    lExporter.Free;
+  end;
 end;
 
 procedure TImageCollectionTransferTests.ReadOnlyDfmIsReportedAndNotCounted;
