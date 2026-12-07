@@ -3041,7 +3041,7 @@ end;
 
 procedure TMaxLogicDotEnvTests.Expressions_PathFunctions;
 var
-  TempDir, SomePath, Rel, ExpectedDir, ExpectedBase, ExpectedAbs: string;
+  TempDir, SomePath, EscSomePath, Rel, EscRel, ExpectedDir, ExpectedBase, ExpectedAbs: string;
   DotEnv: TDotEnv;
 begin
   TempDir := MakeTempDir('expr-paths');
@@ -3057,11 +3057,15 @@ begin
     {$ENDIF}
     ExpectedAbs := TPath.GetFullPath(Rel);
 
+    // Unquoted values decode \t, \n and \r, so a temp path such as ...\temp\... needs its backslashes doubled.
+    EscSomePath := StringReplace(SomePath, '\', '\\', [rfReplaceAll]);
+    EscRel := StringReplace(Rel, '\', '\\', [rfReplaceAll]);
+
     // Note: expression string literals use single quotes; embed using '' in .env text.
     WriteText(BuildPath(TempDir, ['.env']),
-      'DIR=$[ dirname(''' + SomePath + ''') ]'#10 +
-      'BASE=$[ basename(''' + SomePath + ''') ]'#10 +
-      'ABS=$[ abspath(''' + Rel + ''') ]'#10);
+      'DIR=$[ dirname(''' + EscSomePath + ''') ]'#10 +
+      'BASE=$[ basename(''' + EscSomePath + ''') ]'#10 +
+      'ABS=$[ abspath(''' + EscRel + ''') ]'#10);
 
     DotEnv := TDotEnv.Create;
     try
