@@ -102,7 +102,8 @@ begin
     Logger := TDUnitXConsoleLogger.Create(True);
     Runner.AddLogger(Logger);
 
-    XMLLogger := TDUnitXXMLNUnitFileLogger.Create;
+    // --xmlfile (as DAK passes it) wins; otherwise the report lands beside the exe
+    XMLLogger := TDUnitXXMLNUnitFileLogger.Create(TDUnitX.Options.XMLOutputFile);
     Runner.AddLogger(XMLLogger);
 
     Results := Runner.Execute;

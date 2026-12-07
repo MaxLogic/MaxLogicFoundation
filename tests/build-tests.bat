@@ -1,25 +1,16 @@
 @echo off
+rem Builds the madExcept crash fixture, MaxLogic.Tests and MaxLogic.Vcl.Tests (Debug, Win32) with Delphi 13
+rem through DelphiAIKit (DAK), without running them. Stops at the first failed build.
+rem find-dak.bat explains how DAK and the Delphi version are chosen.
 setlocal
+call "%~dp0find-dak.bat"
+if errorlevel 1 exit /b 2
 
-set SCRIPT_DIR=%~dp0
-set EXITCODE=0
-pushd "%SCRIPT_DIR%"
+"%DAK%" build --project "%~dp0fixtures\MaxLogic.MadExcept.AiRunner.CrashFixture.dproj" --delphi %DAK_DELPHI% --platform Win32 --config Debug --format text
+if errorlevel 1 exit /b %ERRORLEVEL%
 
-call build-delphi.bat fixtures\MaxLogic.MadExcept.AiRunner.CrashFixture.dproj -config Debug
-if errorlevel 1 (
-  set EXITCODE=%ERRORLEVEL%
-  goto done
-)
+"%DAK%" build --project "%~dp0MaxLogic.Tests.dproj" --delphi %DAK_DELPHI% --platform Win32 --config Debug --format text
+if errorlevel 1 exit /b %ERRORLEVEL%
 
-call build-delphi.bat MaxLogic.Tests.dproj
-if errorlevel 1 (
-  set EXITCODE=%ERRORLEVEL%
-  goto done
-)
-
-call build-delphi.bat MaxLogic.Vcl.Tests.dproj
-set EXITCODE=%ERRORLEVEL%
-
-:done
-popd
-exit /b %EXITCODE%
+"%DAK%" build --project "%~dp0MaxLogic.Vcl.Tests.dproj" --delphi %DAK_DELPHI% --platform Win32 --config Debug --format text
+exit /b %ERRORLEVEL%
