@@ -40,6 +40,7 @@ type
     isrUnsupportedPicture,
     isrAnimatedPicture,
     isrPictureShrunk,
+    isrProportionalResizable,
     isrImageConversionPending);
   TImageListSkipReasons = set of TImageListSkipReason;
 
@@ -267,6 +268,9 @@ const
     'Vcl.VirtualImage');
 
   // Members of an image whose use in code works the same on a TVirtualImage.
+  // members of the harmless list that can make a control smaller than its Proportional picture
+  cImageBoundsMembers: array [0 .. 5] of string = ('width', 'height', 'boundsrect', 'setbounds', 'align',
+    'anchors');
   cImageHarmlessMembers: array [0 .. 24] of string = ('visible', 'enabled', 'hint', 'showhint', 'left', 'top',
     'width', 'height', 'boundsrect', 'setbounds', 'align', 'anchors', 'cursor', 'tag', 'parent', 'bringtofront',
     'sendtoback', 'show', 'hide', 'refresh', 'repaint', 'invalidate', 'update', 'clienttoscreen', 'screentoclient');
@@ -371,6 +375,11 @@ type
 
   TPasTokenKind = (ptkIdent, ptkSymbol, ptkString, ptkNumber);
 
+  TUsesEntry = record
+    Name: string;
+    TokenIndex: Integer;
+  end;
+
   TPasToken = record
     Kind: TPasTokenKind;
     Text: string;
@@ -395,6 +404,8 @@ type
     fImageWrites: TList<TGlyphAccess>;
     fImageCasts: TList<Integer>;
     fClasses: TStringList;
+    fUnitName: string;
+    fUses: TList<TUsesEntry>;
     fDecls: TDictionary<string, string>;
     fDeclSets: TDictionary<string, string>;
     procedure CollectDeclarations;
@@ -420,6 +431,20 @@ type
     /// <summary>Classes declared with an ancestor ("TName = class(TAncestor"), lower case, kept even when the
     /// tokens are released.</summary>
     property DeclaredClasses: TStringList read fClasses;
+    /// <summary>The name after "unit", lower case.</summary>
+    property PasUnitName: string read fUnitName;
+    /// <summary>The units of all uses clauses in source order, lower case, kept even when the tokens are
+    /// released.</summary>
+    property UsedUnits: TList<TUsesEntry> read fUses;
+  end;
+
+  /// <summary>A class declared with an ancestor ("TName = class(Unit.TAncestor"), for resolving the ancestry in
+  /// the scope of the declaring unit.</summary>
+  TClassDecl = record
+    UnitInfo: TPasUnitInfo;
+    TokenIndex: Integer;
+    Ancestor: string;
+    AncestorUnit: string;
   end;
 
   TCodeOccurrence = record
@@ -475,6 +500,10 @@ type
     // the item of the form's collection the converted image shows
     fItemIndex: Integer;
     fItemName: string;
+    // Proportional = True: TImage shrinks the picture when the control becomes smaller than it
+    fProportional: Boolean;
+    // an event handler of the form the code passes the image to (imgLogoClick(imgLogo))
+    fPassedToHandler: string;
   public
     constructor Create;
     destructor Destroy; override;
@@ -493,6 +522,7 @@ type
     fCandidatesByName: TObjectDictionary<string, TList<TCandidate>>;
     fOccurrences: TObjectDictionary<string, TList<TCodeOccurrence>>;
     fClassAncestors: TDictionary<string, string>;
+    fClassDecls: TObjectDictionary<string, TList<TClassDecl>>;
     fImageListParamRoutines: TDictionary<string, string>;
     fInheritedListObjects: TObjectDictionary<string, TStringList>;
     fInheritedGlyphObjects: TObjectDictionary<string, TStringList>;
@@ -628,6 +658,8 @@ begin
       Result := 'animated-picture';
     isrPictureShrunk:
       Result := 'picture-shrunk';
+    isrProportionalResizable:
+      Result := 'proportional-resizable';
     isrImageConversionPending:
       Result := 'image-conversion-pending';
   else
@@ -682,6 +714,8 @@ begin
       Result := 'animated picture (more than one frame)';
     isrPictureShrunk:
       Result := 'Proportional shrinks a picture larger than the control';
+    isrProportionalResizable:
+      Result := 'Proportional picture in a control that Align, Anchors, Constraints or code can make smaller';
     isrImageConversionPending:
       Result := 'file also converts image lists or glyphs in this run; run again to convert images';
   else
@@ -1483,10 +1517,12 @@ begin
   fClasses := TStringList.Create;
   fClasses.Duplicates := dupIgnore;
   fClasses.Sorted := True;
+  fUses := TList<TUsesEntry>.Create;
 end;
 
 destructor TPasUnitInfo.Destroy;
 begin
+  fUses.Free;
   fImageCasts.Free;
   fImageWrites.Free;
   fGlyphAccesses.Free;
@@ -1660,6 +1696,7 @@ begin
   fCandidatesByName := TObjectDictionary<string, TList<TCandidate>>.Create([doOwnsValues]);
   fOccurrences := TObjectDictionary<string, TList<TCodeOccurrence>>.Create([doOwnsValues]);
   fClassAncestors := TDictionary<string, string>.Create;
+  fClassDecls := TObjectDictionary<string, TList<TClassDecl>>.Create([doOwnsValues]);
   fImageListParamRoutines := TDictionary<string, string>.Create;
   fInheritedListObjects := TObjectDictionary<string, TStringList>.Create([doOwnsValues]);
   fInheritedGlyphObjects := TObjectDictionary<string, TStringList>.Create([doOwnsValues]);
@@ -1674,6 +1711,7 @@ begin
   fInheritedGlyphObjects.Free;
   fInheritedListObjects.Free;
   fImageListParamRoutines.Free;
+  fClassDecls.Free;
   fClassAncestors.Free;
   fOccurrences.Free;
   fCandidatesByName.Free;
@@ -2282,8 +2320,10 @@ type
     function IsFormEventHandler(aCandidate: TCandidate; const aRoutine: string): Boolean;
     function ResolveClassForRef(const aClassName: string; out aResolvedVia: string): TClass;
     function InheritsFromClassName(const aClassName, aAncestor: string): Boolean;
-    function InheritanceScopeContains(aIsInline: Boolean; const aScopeClass, aOwnerClass: string;
+    function InheritanceScopeContains(aIsInline: Boolean; const aScopeClass, aOwnerClass, aWhere: string;
       out aResolved: Boolean): Boolean;
+    function ResolveClassDecl(const aClassName, aUnitName: string; aFromUnit: TPasUnitInfo; aBeforeToken: Integer;
+      out aDecl: TClassDecl): Boolean;
     function FindFieldDeclaration(aCandidate: TCandidate; aUnit: TPasUnitInfo; out aDetail: string;
       const aTypeName: string = cConvertedClassName): Integer;
     procedure ConvertDocuments;
@@ -2320,6 +2360,7 @@ type
     procedure CollectImageCandidate(aDoc: TDfmDocument; aObj: TDfmObjectInfo; aResult: TImageListFileResult);
     procedure AnalyseImageCandidate(aCandidate: TCandidate);
     procedure PrepareImagePicture(aCandidate: TCandidate);
+    procedure CheckProportionalBounds(aCandidate: TCandidate; aPictureWidth, aPictureHeight: Integer);
     procedure AnalyseImageDfmReferences(aCandidate: TCandidate);
     procedure AnalyseImageOccurrence(aCandidate: TCandidate; const aOcc: TCodeOccurrence);
     function VerifyImage(aCandidate: TCandidate; const aCollectionBlock, aCollectionName: string): Boolean;
@@ -2749,6 +2790,9 @@ var
   lNames: TList<string>;
   lScan: Integer;
   lAccess: TGlyphAccess;
+  lUses: TUsesEntry;
+  lDecl: TClassDecl;
+  lDecls: TList<TClassDecl>;
 
   function IsImageListTypeAt(aIndex: Integer; out aEndIndex: Integer): Boolean;
   begin
@@ -2758,6 +2802,19 @@ var
       (lTokens[aEndIndex + 2].Kind = ptkIdent) do
       Inc(aEndIndex, 2);
     Result := aUnit.IsIdent(aEndIndex, cConvertedClassName);
+  end;
+
+  function DottedNameAt(aIndex: Integer; out aEndIndex: Integer): string;
+  begin
+    // A.B.C starting at aIndex; aEndIndex is the last identifier
+    Result := lTokens[aIndex].Text;
+    aEndIndex := aIndex;
+    while aUnit.IsSymbol(aEndIndex + 1, '.') and (aEndIndex + 2 < lCount) and
+      (lTokens[aEndIndex + 2].Kind = ptkIdent) do
+    begin
+      Result := Result + '.' + lTokens[aEndIndex + 2].Text;
+      Inc(aEndIndex, 2);
+    end;
   end;
 
 begin
@@ -2771,7 +2828,32 @@ begin
       if lTokens[i].Kind <> ptkIdent then
         Continue;
 
-      // class ancestry: TName = class(TAncestor
+      // unit name and uses clauses: unit A.B; uses X, Y.Z in 'y.z.pas';
+      if SameText(lTokens[i].Text, 'unit') and (aUnit.fUnitName = '') and (i < 3) and (i + 1 < lCount) and
+        (lTokens[i + 1].Kind = ptkIdent) then
+        aUnit.fUnitName := LowerCase(DottedNameAt(i + 1, lScan));
+      if SameText(lTokens[i].Text, 'uses') and not aUnit.IsSymbol(i - 1, '.') then
+      begin
+        lScan := i + 1;
+        while (lScan < lCount) and not aUnit.IsSymbol(lScan, ';') do
+        begin
+          if lTokens[lScan].Kind = ptkIdent then
+          begin
+            lUses.Name := LowerCase(DottedNameAt(lScan, lIndex));
+            lUses.TokenIndex := lScan;
+            aUnit.fUses.Add(lUses);
+            lScan := lIndex + 1;
+            // skip "in 'file'" up to the separator
+            while (lScan < lCount) and not aUnit.IsSymbol(lScan, ',') and not aUnit.IsSymbol(lScan, ';') do
+              Inc(lScan);
+            if aUnit.IsSymbol(lScan, ',') then
+              Inc(lScan);
+          end else
+            Inc(lScan);
+        end;
+      end;
+
+      // class ancestry: TName = class(TAncestor or class(Unit.TAncestor
       if aUnit.IsSymbol(i + 1, '=') and aUnit.IsIdent(i + 2, 'class') and aUnit.IsSymbol(i + 3, '(') and
         (i + 4 < lCount) and (lTokens[i + 4].Kind = ptkIdent) then
       begin
@@ -2780,6 +2862,19 @@ begin
           Inc(lTypeIndex, 2);
         State.fClassAncestors.AddOrSetValue(LowerCase(lTokens[i].Text), LowerCase(lTokens[lTypeIndex].Text));
         aUnit.fClasses.Add(LowerCase(lTokens[i].Text));
+        lDecl.UnitInfo := aUnit;
+        lDecl.TokenIndex := i;
+        lDecl.Ancestor := LowerCase(lTokens[lTypeIndex].Text);
+        lDecl.AncestorUnit := '';
+        if lTypeIndex > i + 4 then
+          lDecl.AncestorUnit := LowerCase(Copy(DottedNameAt(i + 4, lIndex), 1,
+            Length(DottedNameAt(i + 4, lIndex)) - Length(lTokens[lTypeIndex].Text) - 1));
+        if not State.fClassDecls.TryGetValue(LowerCase(lTokens[i].Text), lDecls) then
+        begin
+          lDecls := TList<TClassDecl>.Create;
+          State.fClassDecls.Add(LowerCase(lTokens[i].Text), lDecls);
+        end;
+        lDecls.Add(lDecl);
       end;
 
       // routines with a TImageList-typed parameter
@@ -2908,34 +3003,93 @@ begin
   Result := False;
 end;
 
-function TConverterAccess.InheritanceScopeContains(aIsInline: Boolean; const aScopeClass, aOwnerClass: string;
-  out aResolved: Boolean): Boolean;
+function TConverterAccess.ResolveClassDecl(const aClassName, aUnitName: string; aFromUnit: TPasUnitInfo;
+  aBeforeToken: Integer; out aDecl: TClassDecl): Boolean;
 var
-  lCurrent, lNext: string;
-  lGuard: Integer;
+  lDecls: TList<TClassDecl>;
+begin
+  // the declaration Pascal scoping picks: Unit.TName names its unit; otherwise the unit itself, then the used
+  // units, the last one listed first. A declaration in a unit nobody uses (an obsolete "TForm = class(TWinControl)")
+  // is not visible.
+  aDecl := Default(TClassDecl);
+  if not State.fClassDecls.TryGetValue(LowerCase(aClassName), lDecls) then
+    Exit(False);
+  if aUnitName <> '' then
+  begin
+    for var d in lDecls do
+      if SameText(d.UnitInfo.PasUnitName, aUnitName) then
+      begin
+        aDecl := d;
+        Exit(True);
+      end;
+    Exit(False);
+  end;
+  if aFromUnit = nil then
+  begin
+    // no scanning scope: only a single declaration is unambiguous
+    Result := lDecls.Count = 1;
+    if Result then
+      aDecl := lDecls[0];
+    Exit;
+  end;
+  for var d in lDecls do
+    if d.UnitInfo = aFromUnit then
+    begin
+      aDecl := d;
+      Exit(True);
+    end;
+  for var i := aFromUnit.UsedUnits.Count - 1 downto 0 do
+    if aFromUnit.UsedUnits[i].TokenIndex < aBeforeToken then
+      for var d in lDecls do
+        if SameText(d.UnitInfo.PasUnitName, aFromUnit.UsedUnits[i].Name) then
+        begin
+          aDecl := d;
+          Exit(True);
+        end;
+  Result := False;
+end;
+
+function TConverterAccess.InheritanceScopeContains(aIsInline: Boolean; const aScopeClass, aOwnerClass,
+  aWhere: string; out aResolved: Boolean): Boolean;
+var
+  lCurrent, lDfmFile: string;
+  lFromUnit: TPasUnitInfo;
+  lDecl, lPrevious: TClassDecl;
+  lFound: Boolean;
+  lGuard, lParenPos: Integer;
 begin
   // inline frame: the frame class or one of its ancestors declares the list.
   // descendant form/frame: one of the root class's ancestors (not the class itself) declares the list.
+  // The ancestry is resolved in the scope of the descendant's unit (aWhere: "<dfm>(<line>)"), so an interposer
+  // class counts and a redeclaration in an unrelated unit does not.
   aResolved := True;
   lCurrent := LowerCase(aScopeClass);
   if aIsInline and SameText(lCurrent, aOwnerClass) then
     Exit(True);
+  lDfmFile := aWhere;
+  lParenPos := LastDelimiter('(', lDfmFile);
+  if lParenPos > 0 then
+    lDfmFile := Copy(lDfmFile, 1, lParenPos - 1);
+  if not State.fUnitsByFile.TryGetValue(LowerCase(ChangeFileExt(lDfmFile, '.pas')), lFromUnit) then
+    lFromUnit := nil;
+  lFound := ResolveClassDecl(lCurrent, '', lFromUnit, MaxInt, lDecl);
   lGuard := 0;
   while lGuard < 64 do
   begin
-    // the chain reached a VCL base class: the owner is ruled out. Checked before the lookup because a
-    // scanned unit may redeclare such a name (an interposer, or an obsolete unit with "TForm = class(TWinControl)").
-    if SameText(lCurrent, 'tform') or SameText(lCurrent, 'tframe') or SameText(lCurrent, 'tdatamodule') then
-      Exit(False);
-    if not State.fClassAncestors.TryGetValue(lCurrent, lNext) then
+    if not lFound then
     begin
-      // the chain left the scanned units: the owner cannot be ruled out
+      // the chain reached a VCL base class (owner ruled out) or left the scanned units (cannot rule it out)
+      if SameText(lCurrent, 'tform') or SameText(lCurrent, 'tframe') or SameText(lCurrent, 'tdatamodule') then
+        Exit(False);
       aResolved := False;
       Exit(True);
     end;
-    if SameText(lNext, aOwnerClass) then
+    if SameText(lDecl.Ancestor, aOwnerClass) then
       Exit(True);
-    lCurrent := lNext;
+    // the next lookup starts from a copy: lDecl is its out parameter
+    lPrevious := lDecl;
+    lCurrent := lPrevious.Ancestor;
+    lFound := ResolveClassDecl(lCurrent, lPrevious.AncestorUnit, lPrevious.UnitInfo, lPrevious.TokenIndex, lDecl);
     Inc(lGuard);
   end;
   Result := False;
@@ -3061,7 +3215,7 @@ begin
     begin
       lParts := lEntry.Split(['|'], 3);
       if InheritanceScopeContains(lParts[0] = 'inline', lParts[1], aCandidate.fDoc.Root.ObjClassName,
-        lResolved) then
+        lParts[2], lResolved) then
         lFinding.AddSkip(isrVisualInheritance, Format('%s: inherited %s: TImageList (descendant of %s)%s',
           [lParts[2], aCandidate.fObj.Name, aCandidate.fDoc.Root.ObjClassName, IfThen(lResolved, '',
           ' -- class ancestry not resolved in the scanned units')]));
@@ -3333,7 +3487,7 @@ begin
     begin
       lParts := lEntry.Split(['|'], 3);
       if InheritanceScopeContains(lParts[0] = 'inline', lParts[1], aCandidate.fDoc.Root.ObjClassName,
-        lResolved) then
+        lParts[2], lResolved) then
         lFinding.AddSkip(isrVisualInheritance, Format('%s: inherited %s (descendant of %s)%s', [lParts[2],
           aCandidate.fObj.Name, aCandidate.fDoc.Root.ObjClassName, IfThen(lResolved, '',
           ' -- class ancestry not resolved in the scanned units')]));
@@ -6197,6 +6351,31 @@ begin
   Result := SaveRgbaPng(lFrame.Width, lFrame.Height, lPixels, aPng);
 end;
 
+function PngHasVisiblePixel(const aPng: TBytes): Boolean;
+var
+  lPng: TPngImage;
+  lStream: TBytesStream;
+begin
+  // a pixel with alpha above 0; a PNG without alpha channel or transparency key is fully opaque
+  lPng := TPngImage.Create;
+  lStream := TBytesStream.Create(aPng);
+  try
+    lPng.LoadFromStream(lStream);
+    if (lPng.Width = 0) or (lPng.Height = 0) then
+      Exit(False);
+    if not (lPng.Header.ColorType in [COLOR_RGBALPHA, COLOR_GRAYSCALEALPHA]) then
+      Exit(True);
+    for var y := 0 to lPng.Height - 1 do
+      for var x := 0 to lPng.Width - 1 do
+        if lPng.AlphaScanline[y]^[x] > 0 then
+          Exit(True);
+    Result := False;
+  finally
+    lStream.Free;
+    lPng.Free;
+  end;
+end;
+
 function IsImageVerifyExcluded(const aName: string): Boolean;
 begin
   // events and references to other components cannot be read into the verification host; Visible would hide it
@@ -6258,6 +6437,10 @@ begin
     begin
       if (aMode <> ibmDfm) and IsImageVerifyExcluded(lGroup.Name) then
         Continue;
+      // verification places the control at the origin of a host of its size, so the picture is always on screen
+      if (aMode <> ibmDfm) and (SameText(lGroup.Name, 'Left') or SameText(lGroup.Name, 'Top') or
+        SameText(lGroup.Name, 'ExplicitLeft') or SameText(lGroup.Name, 'ExplicitTop')) then
+        Continue;
       if aMode = ibmVerifyOriginal then
       begin
         if SameText(lGroup.Name, 'Picture.Data') then
@@ -6303,6 +6486,9 @@ begin
       sb.Append(lIndent).Append('object ').Append(lObj.Name).Append(': TVirtualImage').Append(aLineBreak)
     else
       sb.Append(lIndent).Append('object ').Append(lObj.Name).Append(': TImage').Append(aLineBreak);
+    if aMode <> ibmDfm then
+      sb.Append(lOwnIndent).Append('Left = 0').Append(aLineBreak).Append(lOwnIndent).Append('Top = 0')
+        .Append(aLineBreak);
     // a size the TImage did not store (its default 105) is written when it changes
     if aMode <> ibmVerifyOriginal then
     begin
@@ -6525,6 +6711,35 @@ begin
   lList.Add(lCandidate);
 end;
 
+procedure TConverterAccess.CheckProportionalBounds(aCandidate: TCandidate; aPictureWidth, aPictureHeight: Integer);
+var
+  lFinding: TImageListFinding;
+  lWhere, lAlign, lAnchors: string;
+  lMax: Integer;
+begin
+  // TImage shrinks a Proportional picture once the control is smaller than the picture; the converted control
+  // (Proportional = False) would crop it. The picture fits now, so the control must keep its size: no Align, no
+  // opposing anchors, no constraint below the picture. Code that changes the bounds is checked per occurrence.
+  lFinding := aCandidate.fFinding;
+  lWhere := Format('%s(%d): %s', [aCandidate.fDoc.FileName, aCandidate.fObj.HeaderLine + 1, aCandidate.fObj.Name]);
+  lAlign := OwnPropertyValue(aCandidate.fDoc, aCandidate.fObj, 'Align');
+  if (lAlign <> '') and not SameText(lAlign, 'alNone') then
+    lFinding.AddSkip(isrProportionalResizable, Format('%s has Proportional with Align = %s', [lWhere, lAlign]));
+  lAnchors := LowerCase(OwnPropertyValue(aCandidate.fDoc, aCandidate.fObj, 'Anchors'));
+  if ((Pos('akleft', lAnchors) > 0) and (Pos('akright', lAnchors) > 0)) or
+    ((Pos('aktop', lAnchors) > 0) and (Pos('akbottom', lAnchors) > 0)) then
+    lFinding.AddSkip(isrProportionalResizable, Format('%s has Proportional with Anchors = %s', [lWhere,
+      OwnPropertyValue(aCandidate.fDoc, aCandidate.fObj, 'Anchors')]));
+  lMax := StrToIntDef(OwnPropertyValue(aCandidate.fDoc, aCandidate.fObj, 'Constraints.MaxWidth'), 0);
+  if (lMax > 0) and (lMax < aPictureWidth) then
+    lFinding.AddSkip(isrProportionalResizable, Format('%s has Proportional with Constraints.MaxWidth = %d', [lWhere,
+      lMax]));
+  lMax := StrToIntDef(OwnPropertyValue(aCandidate.fDoc, aCandidate.fObj, 'Constraints.MaxHeight'), 0);
+  if (lMax > 0) and (lMax < aPictureHeight) then
+    lFinding.AddSkip(isrProportionalResizable, Format('%s has Proportional with Constraints.MaxHeight = %d', [lWhere,
+      lMax]));
+end;
+
 procedure TConverterAccess.PrepareImagePicture(aCandidate: TCandidate);
 var
   lFinding: TImageListFinding;
@@ -6609,7 +6824,10 @@ begin
     end;
     if lProportional and ((lGraphic.Width > aCandidate.fNewWidth) or (lGraphic.Height > aCandidate.fNewHeight)) then
       lFinding.AddSkip(isrPictureShrunk, Format('%s: %s shrinks its %dx%d picture to %dx%d (Proportional)', [lWhere,
-        lObj.Name, lGraphic.Width, lGraphic.Height, aCandidate.fNewWidth, aCandidate.fNewHeight]));
+        lObj.Name, lGraphic.Width, lGraphic.Height, aCandidate.fNewWidth, aCandidate.fNewHeight]))
+    else if lProportional then
+      CheckProportionalBounds(aCandidate, lGraphic.Width, lGraphic.Height);
+    aCandidate.fProportional := lProportional;
 
     // the PNG the collection stores
     if (lGraphic is TPngImage) and not PngHasChunk(aCandidate.fPictureData, 'gAMA') then
@@ -6636,7 +6854,7 @@ end;
 procedure TConverterAccess.AnalyseImageCandidate(aCandidate: TCandidate);
 var
   lFinding: TImageListFinding;
-  lKey, lDetail, lEventName: string;
+  lKey, lDetail, lEventName, lExposure: string;
   lUnit: TPasUnitInfo;
   lInherited: TStringList;
   lParts: TArray<string>;
@@ -6654,7 +6872,7 @@ begin
     begin
       lParts := lEntry.Split(['|'], 3);
       if InheritanceScopeContains(lParts[0] = 'inline', lParts[1], aCandidate.fDoc.Root.ObjClassName,
-        lResolved) then
+        lParts[2], lResolved) then
         lFinding.AddSkip(isrVisualInheritance, Format('%s: inherited %s: TImage (descendant of %s)%s', [lParts[2],
           aCandidate.fObj.Name, aCandidate.fDoc.Root.ObjClassName, IfThen(lResolved, '',
           ' -- class ancestry not resolved in the scanned units')]));
@@ -6690,13 +6908,19 @@ begin
       if GlyphOccurrenceApplies(aCandidate, lOcc, lUnit) then
         AnalyseImageOccurrence(aCandidate, lOcc);
 
-  // an event handler may reach the picture through its Sender: TImage(Sender).Picture, Sender as TImage
+  // an event handler may reach the picture through its Sender: TImage(Sender).Picture, Sender as TImage. That
+  // holds for an assigned event and for a handler the code calls with the image (FormCreate: SharedClick(imgA)).
+  lExposure := '';
   if aCandidate.fObj.HasEventProperty(lEventName) then
+    lExposure := Format('%s.%s is assigned', [aCandidate.fObj.Name, lEventName])
+  else if aCandidate.fPassedToHandler <> '' then
+    lExposure := Format('%s is passed to the event handler %s', [aCandidate.fObj.Name, aCandidate.fPassedToHandler]);
+  if lExposure <> '' then
     for var lScanUnit in State.fUnits do
       if (lScanUnit = lUnit) or UnitDeclaresDescendant(lScanUnit, aCandidate.fDoc.Root.ObjClassName) then
         for var lLine in lScanUnit.ImageCasts do
-          AddGlyphCodeSkip(aCandidate, isrEventSenderCast, Format('%s(%d): cast to TImage; %s.%s is assigned', [
-            lScanUnit.FileName, lLine, aCandidate.fObj.Name, lEventName]));
+          AddGlyphCodeSkip(aCandidate, isrEventSenderCast, Format('%s(%d): cast to TImage; %s', [lScanUnit.FileName,
+            lLine, lExposure]));
 end;
 
 procedure TConverterAccess.AnalyseImageDfmReferences(aCandidate: TCandidate);
@@ -6817,7 +7041,10 @@ begin
   begin
     lMember := lUnit.TokenText(lIndex + 2);
     if not ArrayContainsText(cImageHarmlessMembers, lMember) then
-      AddGlyphCodeSkip(aCandidate, isrImageInCode, Format('%s: %s.%s', [lWhere, aCandidate.fObj.Name, lMember]));
+      AddGlyphCodeSkip(aCandidate, isrImageInCode, Format('%s: %s.%s', [lWhere, aCandidate.fObj.Name, lMember]))
+    else if aCandidate.fProportional and ArrayContainsText(cImageBoundsMembers, lMember) then
+      AddGlyphCodeSkip(aCandidate, isrProportionalResizable, Format('%s: %s.%s may make the Proportional image ' +
+        'smaller than its picture', [lWhere, aCandidate.fObj.Name, lMember]));
     Exit;
   end;
 
@@ -6862,10 +7089,12 @@ begin
       lRoutine := lUnit.TokenText(lScan - 1);
     if SameText(lRoutine, 'Assigned') or SameText(lRoutine, 'FreeAndNil') then
       Exit;
-    // imgLogoClick(imgLogo): the VCL passes the image to its event handlers anyway
+    // imgLogoClick(imgLogo): the handler gets the image as Sender, as for an assigned event; the TImage cast
+    // check of AnalyseImageCandidate covers it
     if (lRoutine <> '') and IsFormEventHandler(aCandidate, lRoutine) then
     begin
       lFinding.AddNote(Format('%s: %s passed to the event handler %s', [lWhere, aCandidate.fObj.Name, lRoutine]));
+      aCandidate.fPassedToHandler := lRoutine;
       Exit;
     end;
     AddGlyphCodeSkip(aCandidate, isrImageInCode, Format('%s: %s passed to %s', [lWhere, aCandidate.fObj.Name,
@@ -6896,12 +7125,10 @@ begin
   end;
   lOriginal := BuildImageBlock(aCandidate, lGroups, ibmVerifyOriginal, aCollectionName, #13#10);
   lConverted := aCollectionBlock + BuildImageBlock(aCandidate, lGroups, ibmVerifyNew, aCollectionName, #13#10);
-  lWidth := Max(0, StrToIntDef(OwnPropertyValue(aCandidate.fDoc, aCandidate.fObj, 'Left'), 0)) +
-    Max(Max(aCandidate.fNewWidth, StrToIntDef(OwnPropertyValue(aCandidate.fDoc, aCandidate.fObj, 'Width'), 105)),
-    aCandidate.fPictureSize.X) + 16;
-  lHeight := Max(0, StrToIntDef(OwnPropertyValue(aCandidate.fDoc, aCandidate.fObj, 'Top'), 0)) +
-    Max(Max(aCandidate.fNewHeight, StrToIntDef(OwnPropertyValue(aCandidate.fDoc, aCandidate.fObj, 'Height'), 105)),
-    aCandidate.fPictureSize.Y) + 16;
+  // the host is as large as the control after loading, which sits at its origin (Left = 0, Top = 0): an aligned
+  // control gets its stored size, and a position outside the form cannot hide the picture
+  lWidth := Max(1, aCandidate.fNewWidth);
+  lHeight := Max(1, aCandidate.fNewHeight);
   lMaxDiff := 0;
   lDiffText := '';
   lVisible := False;
@@ -6937,8 +7164,14 @@ begin
   end;
   if lDiffText <> '' then
     lFinding.AddNote(lDiffText);
+  if not lVisible and PngHasVisiblePixel(aCandidate.fPng) then
+  begin
+    lFinding.MarkError('the original TImage paints nothing on the verification host although its picture has ' +
+      'visible pixels; nothing was compared');
+    Exit;
+  end;
   if not lVisible then
-    lFinding.AddNote('the original paints nothing on the verification host (fully transparent or outside it)');
+    lFinding.AddNote('the picture is fully transparent');
   Result := True;
 end;
 

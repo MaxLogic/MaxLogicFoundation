@@ -82,7 +82,7 @@ A candidate is skipped, with the reason in the report, when:
 | `strict-TImageList-property` | A DFM property typed strictly `TImageList` references it (for example `TBalloonHint.Images` in Delphi 12). |
 | `unknown-reference-needs-review` | A property of an unknown or third-party class references it; needs manual review. Converted with `--allow-unknown-refs`. |
 | `datamodule-shared` | The list lives in a `TDataModule` and other units use it. |
-| `visual-inheritance` | The list is declared in an ancestor and inherited/overridden in a descendant form or inline frame (both sides are skipped); convert such lists by hand together with their descendants. |
+| `visual-inheritance` | The list is declared in an ancestor and inherited/overridden in a descendant form or inline frame (both sides are skipped); convert such lists by hand together with their descendants. The ancestry is resolved in the scope of the descendant's unit, as the compiler does: a class declared in that unit, or in a unit it uses (a later unit wins), so an interposer `TForm` counts, while a redeclaration in a unit nobody uses does not. An ancestry that leaves the scanned units before reaching `TForm`, `TFrame` or `TDataModule` counts as inherited. |
 | `event-handler` | The DFM assigns an event handler (`OnChange` and the like) to the list. |
 | `no-unit` | The DFM has no matching `.pas`. |
 | `field-declaration` | The field is missing or not a single-name declaration in the form class. |
@@ -235,11 +235,12 @@ An image is skipped, with the reason in the report, when:
 | Reason key | Rule |
 | --- | --- |
 | `image-used-in-code` | Code uses a member of the image other than position, size, visibility, hint, cursor, tag, parent, `Align`/`Anchors`, `BringToFront`/`SendToBack`, `Show`/`Hide`, `Refresh`/`Repaint`/`Invalidate`/`Update` and `ClientToScreen`/`ScreenToClient` (for example `Picture`, `Canvas`, `Stretch`, `Transparent`), reassigns it, or passes it to a routine other than `Assigned`/`FreeAndNil` or an event handler of the form. Convert a reviewed image with `--force-image`. |
-| `event-sender-cast` | The image has an event handler and the unit (or a descendant's unit) casts to `TImage` (`TImage(Sender)`, `Sender as TImage`). |
+| `event-sender-cast` | The image has an event handler, or the code passes it to an event handler of the form (`SharedClick(imgLogo)`), and the unit (or a descendant's unit) casts to `TImage` (`TImage(Sender)`, `Sender as TImage`). |
 | `unsupported-property` | The image stores a property `TVirtualImage` does not publish (`OnProgress`, `OnFindGraphicClass`), or `AutoSize` with an `Align` other than `alNone`, `alTop`, `alBottom`, `alLeft`, `alRight`, `alClient`. |
 | `unsupported-picture-format` | The picture class is not one of the classes above, or its data cannot be read. |
 | `animated-picture` | A GIF with more than one frame. |
 | `picture-shrunk` | `Proportional = True` with a picture larger than the control: `TImage` shrinks it, `TVirtualImage` with `Proportional = False` does not. |
+| `proportional-resizable` | `Proportional = True`, and the control may become smaller than its picture: an `Align` other than `alNone`, both `akLeft` and `akRight` or both `akTop` and `akBottom` in `Anchors`, a `Constraints.MaxWidth`/`MaxHeight` below the picture, or code that uses `Width`, `Height`, `SetBounds`, `BoundsRect`, `Align` or `Anchors` of the image. `TImage` would then shrink the picture, the converted control would crop it. |
 | `image-conversion-pending` | The same file also has image lists or glyphs to convert in this run; run the tool again after applying them. |
 | `visual-inheritance`, `with-statement`, `no-unit`, `field-declaration`, `unknown-reference-needs-review` | As for image lists. A descendant form or inline frame that inherits the image skips it. |
 
@@ -247,7 +248,9 @@ An image is skipped, with the reason in the report, when:
 
 Each converted image is verified: the original `TImage` (a `TJvGIFImage` read as `TGIFImage`) and the new
 `TVirtualImage` with its collection are loaded through the streaming system onto a host form and painted on
-black and on white. A channel difference above 1 fails the file.
+black and on white. The control sits at the origin of a host of its size after loading and is painted visible,
+so its stored position and `Visible` cannot hide the picture. A channel difference above 1 fails the file, and
+so does an original that paints nothing although its picture has visible pixels.
 
 Limitations:
 
@@ -257,6 +260,11 @@ Limitations:
   `Components[]`, RTTI or an untyped variable is not seen.
 - Pictures loaded at runtime (`Picture.LoadFromFile`) are not affected; such images are skipped through
   their code use.
+- A `TJvGIFImage` is verified as the VCL `TGIFImage` it is read with, not with the JVCL class the
+  application draws it with. The JVCL class draws a single-frame GIF with the same transparent index, but the
+  comparison does not prove it; check converted GIF images in the running application.
+- `proportional-resizable` follows the image's own properties and code. A size set from outside (a parent
+  that changes `Align` of its children in code, `Components[]` loops) is not seen.
 
 ## Limitations
 

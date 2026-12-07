@@ -129,6 +129,18 @@ type
     [Test]
     procedure RedeclaredTFormDoesNotHideTheVclBase;
     [Test]
+    procedure ImagePassedToCastingHandlerIsSkipped;
+    [Test]
+    procedure ProportionalImageMustKeepItsSize;
+    [Test]
+    procedure ImageOutsideItsParentIsStillCompared;
+    [Test]
+    procedure InterposerTFormKeepsTheInheritance;
+    [Test]
+    procedure AutoSizeFollowsAlign;
+    [Test]
+    procedure ListGlyphAndImageOfOneFileConvertInTurn;
+    [Test]
     procedure ImagePasFieldAndUsesAreUpdated;
     [Test]
     procedure SecondImageRunChangesNothing;
@@ -2340,6 +2352,228 @@ begin
   finally
     lConverter.Free;
   end;
+end;
+
+procedure TImageListConverterTests.ImagePassedToCastingHandlerIsSkipped;
+var
+  lConverter: TImageListConverter;
+  lFinding: TImageListFinding;
+begin
+  // imgA has no event, but FormCreate hands it to a handler of the form that casts Sender to TImage
+  WriteImageForm(ImageBlock('imgA', '', BitmapPicture(16, 16)) + ImageBlock('imgB', '    OnClick = SharedClick' +
+    sLineBreak, BitmapPicture(16, 16)), '    imgA: TImage;'#13#10'    imgB: TImage;'#13#10 +
+    '    procedure FormCreate(Sender: TObject);'#13#10'    procedure SharedClick(Sender: TObject);'#13#10,
+    'procedure TImgForm.FormCreate(Sender: TObject);'#13#10'begin'#13#10'  SharedClick(imgA);'#13#10'end;'#13#10 +
+    #13#10'procedure TImgForm.SharedClick(Sender: TObject);'#13#10'begin'#13#10 +
+    '  TImage(Sender).Picture.Assign(nil);'#13#10'end;'#13#10);
+  lConverter := RunImageConverter(False);
+  try
+    AssertImageSkipped(FindFileResult(lConverter, 'ImgForm.dfm'), 'imgA', isrEventSenderCast);
+    lFinding := FindFinding(lConverter, 'imgA');
+    Assert.Contains(lFinding.Details.Text, 'imgA is passed to the event handler SharedClick');
+  finally
+    lConverter.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.ProportionalImageMustKeepItsSize;
+var
+  lConverter: TImageListConverter;
+  lResult: TImageListFileResult;
+  lFinding: TImageListFinding;
+begin
+  // the 16x16 pictures fit their 40x30 controls; TImage would shrink them once a control becomes smaller
+  WriteImageForm(
+    ImageBlock('imgFixed', '    Proportional = True' + sLineBreak, BitmapPicture(16, 16)) +
+    ImageBlock('imgAligned', '    Align = alTop' + sLineBreak + '    Proportional = True' + sLineBreak,
+      BitmapPicture(16, 16)) +
+    ImageBlock('imgAnchored', '    Anchors = [akLeft, akTop, akRight]' + sLineBreak + '    Proportional = True' +
+      sLineBreak, BitmapPicture(16, 16)) +
+    ImageBlock('imgConstrained', '    Constraints.MaxHeight = 12' + sLineBreak + '    Proportional = True' +
+      sLineBreak, BitmapPicture(16, 16)) +
+    ImageBlock('imgResized', '    Proportional = True' + sLineBreak, BitmapPicture(16, 16)) +
+    ImageBlock('imgMoved', '    Proportional = True' + sLineBreak, BitmapPicture(16, 16)),
+    '    imgFixed: TImage;'#13#10'    imgAligned: TImage;'#13#10'    imgAnchored: TImage;'#13#10 +
+    '    imgConstrained: TImage;'#13#10'    imgResized: TImage;'#13#10'    imgMoved: TImage;'#13#10 +
+    '    procedure FormCreate(Sender: TObject);'#13#10,
+    'procedure TImgForm.FormCreate(Sender: TObject);'#13#10'begin'#13#10'  imgResized.SetBounds(0, 0, 8, 8);' +
+    #13#10'  imgMoved.Left := 20;'#13#10'end;'#13#10);
+  lConverter := RunImageConverter(False);
+  try
+    lResult := FindFileResult(lConverter, 'ImgForm.dfm');
+    for var lName in TArray<string>.Create('imgAligned', 'imgAnchored', 'imgConstrained', 'imgResized') do
+      AssertImageSkipped(lResult, lName, isrProportionalResizable);
+    for var lName in TArray<string>.Create('imgFixed', 'imgMoved') do
+    begin
+      lFinding := FindFindingIn(lResult, lName);
+      Assert.AreEqual(icsConvertible, lFinding.Status, lName + ': ' + lFinding.Details.Text);
+    end;
+  finally
+    lConverter.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.ImageOutsideItsParentIsStillCompared;
+var
+  lConverter: TImageListConverter;
+  lFinding: TImageListFinding;
+begin
+  // the stored position puts the image outside the form and Visible is False: verification still paints it
+  WriteImageForm(ImageBlock('imgA', '    Visible = False' + sLineBreak, BitmapPicture(16, 16)).Replace(
+    'Left = 8', 'Left = -500').Replace('Top = 8', 'Top = -500'), '    imgA: TImage;'#13#10, '');
+  lConverter := RunImageConverter(False);
+  try
+    lFinding := FindFinding(lConverter, 'imgA');
+    Assert.AreEqual(icsConvertible, lFinding.Status, lFinding.ErrorMessage + ' ' + lFinding.Details.Text);
+    Assert.IsTrue((lFinding.MaxPixelDiff >= 0) and (lFinding.MaxPixelDiff <= 1));
+    Assert.DoesNotContain(lFinding.Notes.Text, 'paints nothing');
+    Assert.DoesNotContain(lFinding.Notes.Text, 'fully transparent');
+  finally
+    lConverter.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.InterposerTFormKeepsTheInheritance;
+var
+  lConverter: TImageListConverter;
+begin
+  // OtherForm uses a unit whose interposer TForm descends from TImgForm: OtherForm inherits imgA
+  WriteImageForm(ImageBlock('imgA', '', BitmapPicture(16, 16)), '    imgA: TImage;'#13#10, '');
+  TFile.WriteAllBytes(TPath.Combine(ImageDir, 'Interposer.pas'), TEncoding.ASCII.GetBytes(
+    'unit Interposer;'#13#10#13#10'interface'#13#10#13#10'uses'#13#10'  ImgForm;'#13#10#13#10'type'#13#10 +
+    '  TForm = class(TImgForm)'#13#10'  end;'#13#10#13#10'implementation'#13#10#13#10'end.'#13#10));
+  TFile.WriteAllBytes(TPath.Combine(ImageDir, 'OtherForm.pas'), TEncoding.ASCII.GetBytes(
+    'unit OtherForm;'#13#10#13#10'interface'#13#10#13#10'uses'#13#10'  Vcl.ExtCtrls, Vcl.Forms, Interposer;' +
+    #13#10#13#10'type'#13#10'  TOtherForm = class(TForm)'#13#10'  end;'#13#10#13#10 +
+    'implementation'#13#10#13#10'{$R *.dfm}'#13#10#13#10'end.'#13#10));
+  TFile.WriteAllBytes(TPath.Combine(ImageDir, 'OtherForm.dfm'), TEncoding.ASCII.GetBytes(
+    'inherited OtherForm: TOtherForm'#13#10'  Caption = ''OtherForm'''#13#10 +
+    '  inherited imgA: TImage'#13#10'    Left = 20'#13#10'  end'#13#10'end'#13#10));
+  lConverter := RunImageConverter(False);
+  try
+    AssertImageSkipped(FindFileResult(lConverter, 'ImgForm.dfm'), 'imgA', isrVisualInheritance);
+    Assert.DoesNotContain(FindFinding(lConverter, 'imgA').Details.Text, 'not resolved');
+  finally
+    lConverter.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.AutoSizeFollowsAlign;
+var
+  lConverter: TImageListConverter;
+  lResult: TImageListFileResult;
+  lText, lBlock: string;
+begin
+  // AutoSize sets only the dimensions Align leaves free
+  WriteImageForm(
+    ImageBlock('imgTop', '    Align = alTop' + sLineBreak + '    AutoSize = True' + sLineBreak,
+      BitmapPicture(16, 12, clWhite), 100, 90) +
+    ImageBlock('imgLeft', '    Align = alLeft' + sLineBreak + '    AutoSize = True' + sLineBreak,
+      BitmapPicture(16, 12, clWhite), 100, 90) +
+    ImageBlock('imgClient', '    Align = alClient' + sLineBreak + '    AutoSize = True' + sLineBreak,
+      BitmapPicture(16, 12, clWhite), 100, 90),
+    '    imgTop: TImage;'#13#10'    imgLeft: TImage;'#13#10'    imgClient: TImage;'#13#10, '');
+  lConverter := RunImageConverter(True);
+  try
+    lResult := FindFileResult(lConverter, 'ImgForm.dfm');
+    for var lName in TArray<string>.Create('imgTop', 'imgLeft', 'imgClient') do
+      AssertImageConverted(lResult, lName);
+    lText := DfmText(lResult);
+    lBlock := ExtractObjectBlock(lText, 'imgTop');
+    Assert.Contains(lBlock, 'Width = 100');
+    Assert.Contains(lBlock, 'Height = 12');
+    lBlock := ExtractObjectBlock(lText, 'imgLeft');
+    Assert.Contains(lBlock, 'Width = 16');
+    Assert.Contains(lBlock, 'Height = 90');
+    lBlock := ExtractObjectBlock(lText, 'imgClient');
+    Assert.Contains(lBlock, 'Width = 100');
+    Assert.Contains(lBlock, 'Height = 90');
+    Assert.AreEqual(0, CountSubstrings(lText, 'AutoSize'), lText);
+  finally
+    lConverter.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.ListGlyphAndImageOfOneFileConvertInTurn;
+var
+  lOptions: TImageListConverterOptions;
+  lDfmFile, lPasFile, lText: string;
+  lBefore, lAfter: TBytes;
+
+  function RunAll: TImageListConverter;
+  begin
+    lOptions := TImageListConverterOptions.Default;
+    lOptions.Apply := True;
+    lOptions.ConvertImageLists := True;
+    lOptions.ConvertGlyphs := True;
+    lOptions.ConvertImages := True;
+    Result := TImageListConverter.Create(lOptions);
+    try
+      Result.AddInput(ImageDir);
+      Result.Execute;
+    except
+      Result.Free;
+      raise;
+    end;
+  end;
+
+  procedure Expect(const aName: string; aStatus: TImageListConversionStatus; aReason: TImageListSkipReason);
+  var
+    lConverter: TImageListConverter;
+    lFinding: TImageListFinding;
+  begin
+    lConverter := RunAll;
+    try
+      Assert.AreEqual(ifsWritten, FindFileResult(lConverter, 'GlyphListForm.dfm').Status, aName);
+      lFinding := FindFinding(lConverter, aName);
+      Assert.AreEqual(aStatus, lFinding.Status, aName + ': ' + lFinding.ErrorMessage + lFinding.Details.Text);
+      if aStatus <> icsConverted then
+        Assert.IsTrue(aReason in lFinding.SkipReasons);
+      Assert.IsTrue(isrImageConversionPending in FindFinding(lConverter, 'imgA').SkipReasons, 'the image waits');
+    finally
+      lConverter.Free;
+    end;
+  end;
+
+var
+  lConverter: TImageListConverter;
+begin
+  // a form with an image list, a glyph and an image: lists first, then glyphs, then images, then nothing
+  TDirectory.CreateDirectory(ImageDir);
+  lDfmFile := TPath.Combine(ImageDir, 'GlyphListForm.dfm');
+  lPasFile := TPath.Combine(ImageDir, 'GlyphListForm.pas');
+  lText := TFile.ReadAllText(WorkFile('GlyphListForm.dfm'));
+  Assert.IsTrue(EndsStr('end' + sLineBreak, lText));
+  lText := Copy(lText, 1, Length(lText) - Length('end' + sLineBreak)) + ImageBlock('imgA', '',
+    BitmapPicture(16, 16)) + 'end' + sLineBreak;
+  TFile.WriteAllBytes(lDfmFile, TEncoding.ASCII.GetBytes(lText));
+  lText := TFile.ReadAllText(WorkFile('GlyphListForm.pas')).Replace('    ImgEmpty: TImageList;',
+    '    ImgEmpty: TImageList;'#13#10'    imgA: TImage;').Replace('Vcl.Controls, ', 'Vcl.Controls, Vcl.ExtCtrls, ');
+  TFile.WriteAllBytes(lPasFile, TEncoding.ASCII.GetBytes(lText));
+
+  Expect('ImgEmpty', icsConverted, isrListConversionPending);
+  Expect('btnList', icsConverted, isrListConversionPending);
+  lConverter := RunAll;
+  try
+    Assert.AreEqual(ifsWritten, FindFileResult(lConverter, 'GlyphListForm.dfm').Status);
+    AssertImageConverted(FindFileResult(lConverter, 'GlyphListForm.dfm'), 'imgA');
+  finally
+    lConverter.Free;
+  end;
+  lBefore := TFile.ReadAllBytes(lDfmFile) + TFile.ReadAllBytes(lPasFile);
+  lConverter := RunAll;
+  try
+    Assert.AreNotEqual(ifsWritten, FindFileResult(lConverter, 'GlyphListForm.dfm').Status);
+  finally
+    lConverter.Free;
+  end;
+  lAfter := TFile.ReadAllBytes(lDfmFile) + TFile.ReadAllBytes(lPasFile);
+  Assert.IsTrue((Length(lBefore) = Length(lAfter)) and CompareMem(@lBefore[0], @lAfter[0], Length(lBefore)),
+    'the fourth run changed the files');
+  lText := TFile.ReadAllText(lPasFile);
+  Assert.Contains(lText, 'ImgEmpty: TVirtualImageList;');
+  Assert.Contains(lText, 'btnList: TSpeedButton;');
+  Assert.Contains(lText, 'imgA: TVirtualImage;');
 end;
 
 procedure TImageListConverterTests.ImagePasFieldAndUsesAreUpdated;
