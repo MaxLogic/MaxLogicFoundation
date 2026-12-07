@@ -38,6 +38,7 @@ var
   lRunner: ITestRunner;
   lResults: IRunResults;
   lXmlLogger: ITestLogger;
+  lXmlFile: string;
 
 begin
   ReportMemoryLeaksOnShutdown := False;
@@ -52,7 +53,11 @@ begin
     lRunner.UseRTTI := True;
     lRunner.FailsOnNoAsserts := False;
 
-    lXmlLogger := TDUnitXXMLNUnitFileLogger.Create(ExtractFilePath(ParamStr(0)) + 'dunitx-vcl-results.xml');
+    // --xmlfile (as DAK passes it) wins; otherwise the report lands beside the exe
+    lXmlFile := TDUnitX.Options.XMLOutputFile;
+    if lXmlFile = '' then
+      lXmlFile := ExtractFilePath(ParamStr(0)) + 'dunitx-vcl-results.xml';
+    lXmlLogger := TDUnitXXMLNUnitFileLogger.Create(lXmlFile);
     lRunner.AddLogger(lXmlLogger);
 
     lResults := lRunner.Execute;
