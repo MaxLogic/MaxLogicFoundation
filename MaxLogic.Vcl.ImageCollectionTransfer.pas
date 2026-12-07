@@ -436,6 +436,7 @@ var
   lSink: TMemoryStream;
   lFormat: TFormatSettings;
   lBlocks: TArray<TCollectionBlock>;
+  lPreambleLength: Integer;
 
   function LeadingBlanks(aLine: Integer): Integer;
   begin
@@ -443,9 +444,15 @@ var
   end;
 
   function TokenIsFirstOnLine: Boolean;
+  var
+    lPos: Integer;
   begin
-    // LinePos counts bytes; the leading blanks are ASCII, so bytes and characters agree
-    Result := lParser.LinePos = LeadingBlanks(lParser.SourceLine - 1);
+    // LinePos counts bytes; the leading blanks are ASCII, so bytes and characters agree. On line 1 it also
+    // counts the UTF-8 preamble.
+    lPos := lParser.LinePos;
+    if lParser.SourceLine = 1 then
+      Dec(lPos, lPreambleLength);
+    Result := lPos = LeadingBlanks(lParser.SourceLine - 1);
   end;
 
   procedure SkipOrderModifier;
@@ -601,7 +608,7 @@ var
     else if not lHeaderFirst then
       lBlock.Problem := 'the collection header does not start its line'
     else if not lEndLast then
-      lBlock.Problem := 'the end of the collection block shares its line with the next component';
+      lBlock.Problem := 'the end of the collection block does not end its line';
     lBlocks := lBlocks + [lBlock];
   end;
 
@@ -618,7 +625,10 @@ begin
     end;
   lFormat := FormatSettings;
   lFormat.DecimalSeparator := '.';
-  lInput := TBytesStream.Create(TEncoding.UTF8.GetBytes(string.Join(#10, aLines)));
+  // the preamble makes TParser read UTF-8; without it, it reads ANSI and splits identifiers such as BtnOeffnen
+  // with an umlaut
+  lPreambleLength := Length(TEncoding.UTF8.GetPreamble);
+  lInput := TBytesStream.Create(TEncoding.UTF8.GetPreamble + TEncoding.UTF8.GetBytes(string.Join(#10, aLines)));
   lSink := TMemoryStream.Create;
   lParser := TParser.Create(lInput, lFormat);
   try

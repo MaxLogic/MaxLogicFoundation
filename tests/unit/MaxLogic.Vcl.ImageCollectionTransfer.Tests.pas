@@ -30,7 +30,7 @@ type
     function ImportOptions(const aMapping: string; aApply: Boolean): TImageImportOptions;
     function RunImport(const aOptions: TImageImportOptions; const aInput: string): TImageCollectionImporter;
     procedure CheckKeepsEncodingAndLines(aEncoding: TEncoding; const aLineBreak: string);
-    procedure CheckBlockEndIsFound(const aOld, aNew: string);
+    procedure CheckBlockEndIsFound(const aOld, aNew: string; aEncoding: TEncoding = nil);
     procedure CheckBlockIsRejected(const aOld, aNew, aExpected: string);
   public
     [Setup]
@@ -79,6 +79,16 @@ type
     procedure ItemOrderModifierIsRead;
     [Test]
     procedure DottedComponentReferenceIsRead;
+    [Test]
+    procedure ItemOrderModifierWithoutBlankIsRead;
+    [Test]
+    procedure NonAsciiIdentifierInAnsiDfmIsRead;
+    [Test]
+    procedure NonAsciiIdentifierInUtf8DfmIsRead;
+    [Test]
+    procedure CollectionAsRootOfTheDfmIsImported;
+    [Test]
+    procedure HeaderSharingItsLineIsRejected;
     [Test]
     procedure EndSharingItsLineWithTheNextComponentIsRejected;
     [Test]
@@ -820,16 +830,18 @@ end;
 
 // imports into a DFM whose text got aOld replaced by aNew; the collection must be updated and the button after
 // it must survive
-procedure TImageCollectionTransferTests.CheckBlockEndIsFound(const aOld, aNew: string);
+procedure TImageCollectionTransferTests.CheckBlockEndIsFound(const aOld, aNew: string; aEncoding: TEncoding);
 var
   lFile, lText: string;
   lImporter: TImageCollectionImporter;
   lCollection: TImageCollection;
 begin
+  if aEncoding = nil then
+    aEncoding := TEncoding.ANSI;
   lFile := WriteDfm('Blanks.dfm', CollectionText('BlankImages', ['print'], [MakePng(16, 16, $FF00FF00)]));
   lText := TFile.ReadAllText(lFile);
   Assert.Contains(lText, aOld);
-  TFile.WriteAllText(lFile, lText.Replace(aOld, aNew), TEncoding.ANSI);
+  TFile.WriteAllText(lFile, lText.Replace(aOld, aNew), aEncoding);
   WriteSvgMaster('print.svg');
   lImporter := RunImport(ImportOptions(WriteMapping('item,master'#13#10'print,print.svg'#13#10), True), lFile);
   try
@@ -926,6 +938,56 @@ begin
   CheckBlockEndIsFound('    Caption = ''Before''', '    Caption = ''Before'''#13#10'    Images = OtherForm.Images');
 end;
 
+procedure TImageCollectionTransferTests.ItemOrderModifierWithoutBlankIsRead;
+begin
+  CheckBlockEndIsFound('item'#13#10, 'item[0]'#13#10);
+end;
+
+procedure TImageCollectionTransferTests.NonAsciiIdentifierInAnsiDfmIsRead;
+begin
+  // Delphi identifiers may contain letters such as Ö; the tokenizer must read them as one identifier
+  CheckBlockEndIsFound('    Caption = ''Before''', '    Caption = ''Before'''#13#10'    OnClick = Btn'#$00D6'ffnenClick');
+end;
+
+procedure TImageCollectionTransferTests.NonAsciiIdentifierInUtf8DfmIsRead;
+begin
+  CheckBlockEndIsFound('    Caption = ''Before''', '    Caption = ''Before'''#13#10'    OnClick = Btn'#$00D6'ffnenClick',
+    TEncoding.UTF8);
+end;
+
+procedure TImageCollectionTransferTests.CollectionAsRootOfTheDfmIsImported;
+var
+  lFile: string;
+  lImporter: TImageCollectionImporter;
+  lCollection: TImageCollection;
+begin
+  // the collection header is on line 1, where the parser's position includes the UTF-8 preamble
+  lFile := TPath.Combine(fDir, 'Root.dfm');
+  TFile.WriteAllText(lFile, CollectionText('RootImages', ['print'], [MakePng(16, 16, $FF00FF00)]).Replace(#10, #13#10) +
+    #13#10, TEncoding.ANSI);
+  WriteSvgMaster('print.svg');
+  lImporter := RunImport(ImportOptions(WriteMapping('item,master'#13#10'print,print.svg'#13#10), True), lFile);
+  try
+    Assert.AreEqual(0, lImporter.ErrorCount, lImporter.Messages.Text);
+    Assert.AreEqual(1, lImporter.UpdatedItemCount);
+  finally
+    lImporter.Free;
+  end;
+  lCollection := TImageCollection.Create(nil);
+  try
+    Assert.IsTrue(LoadCollectionFromDfm(lFile, lCollection));
+    Assert.AreEqual(6, lCollection.Images[0].SourceImages.Count);
+  finally
+    lCollection.Free;
+  end;
+end;
+
+procedure TImageCollectionTransferTests.HeaderSharingItsLineIsRejected;
+begin
+  // Delphi reads this, but replacing the block's lines would take the end of the button before it
+  CheckBlockIsRejected('  end'#13#10'  object RejectImages', '  end object RejectImages', 'does not start its line');
+end;
+
 // exports and imports a DFM whose text got aOld replaced by aNew; both must report aExpected and change nothing
 procedure TImageCollectionTransferTests.CheckBlockIsRejected(const aOld, aNew, aExpected: string);
 var
@@ -963,8 +1025,7 @@ end;
 procedure TImageCollectionTransferTests.EndSharingItsLineWithTheNextComponentIsRejected;
 begin
   // Delphi reads this, but replacing the block's lines would take the button's header with it
-  CheckBlockIsRejected('  end'#13#10'  object ButtonAfter', '  end object ButtonAfter',
-    'shares its line with the next component');
+  CheckBlockIsRejected('  end'#13#10'  object ButtonAfter', '  end object ButtonAfter', 'does not end its line');
 end;
 
 procedure TImageCollectionTransferTests.CollectionWithAComponentInsideIsRejected;
@@ -976,12 +1037,15 @@ end;
 procedure TImageCollectionTransferTests.InheritedBlockWithImagesOnTwoLinesIsRejected;
 var
   lFile, lText: string;
+  lBefore: TBytes;
   lExporter: TImageCollectionExporter;
+  lImporter: TImageCollectionImporter;
 begin
   lFile := WriteDfm('Inh.dfm', CollectionText('InhImages', ['print'], [MakePng(16, 16, $FF00FF00)]));
   lText := TFile.ReadAllText(lFile).Replace('object InhImages', 'inherited InhImages').Replace('Images = <',
     'Images'#13#10'      = <');
   TFile.WriteAllText(lFile, lText, TEncoding.ANSI);
+  lBefore := TFile.ReadAllBytes(lFile);
   lExporter := TImageCollectionExporter.Create(fDir);
   try
     lExporter.AddInput(lFile);
@@ -991,6 +1055,15 @@ begin
   finally
     lExporter.Free;
   end;
+  WriteSvgMaster('print.svg');
+  lImporter := RunImport(ImportOptions(WriteMapping('item,master'#13#10'print,print.svg'#13#10), True), lFile);
+  try
+    Assert.Contains(lImporter.Messages.Text, 'images of its own');
+    Assert.AreEqual(0, lImporter.ChangedFiles.Count);
+  finally
+    lImporter.Free;
+  end;
+  Assert.IsTrue(SameBytes(TFile.ReadAllBytes(lFile), lBefore), 'the DFM must stay unchanged');
 end;
 
 procedure TImageCollectionTransferTests.ReadOnlyDfmIsReportedAndNotCounted;
