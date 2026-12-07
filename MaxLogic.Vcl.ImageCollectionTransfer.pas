@@ -417,12 +417,40 @@ begin
   Result := string.Join(aLineBreak, aLines);
 end;
 
-// object/inherited/inline <Name>: TImageCollection ... end, matched by indentation as the IDE writes it: every
-// line of the block is indented deeper than the header, and the first line that is not closes it with "end".
-// A block without such an end gets LastLine = -1 and must be reported by the caller.
+// a component header line: "object|inherited|inline [Name: ]Class [n]"
+function IsComponentHeader(const aTrimmed: string): Boolean;
+var
+  lRest: string;
+begin
+  Result := False;
+  for var lKeyword in ['object ', 'inherited ', 'inline '] do
+    if StartsText(lKeyword, aTrimmed) then
+    begin
+      lRest := TrimLeft(Copy(aTrimmed, Length(lKeyword) + 1, MaxInt));
+      // a property that happens to be called like the keyword ("Inline = True") is no header
+      Exit((lRest <> '') and (lRest[1] <> '='));
+    end;
+end;
+
+// the start of a collection item inside "<...>"
+function IsItemStart(const aTrimmed: string): Boolean;
+begin
+  Result := SameText(aTrimmed, 'item') or StartsText('item [', aTrimmed);
+end;
+
+// "end" of a component or an item; "end>" also closes the item list
+function IsEndLine(const aTrimmed: string): Boolean;
+begin
+  Result := SameText(aTrimmed, 'end') or StartsText('end>', aTrimmed);
+end;
+
+// object/inherited/inline <Name>: TImageCollection ... end. The block ends where the nesting of collection
+// items against their "end" lines returns to zero, so indentation does not matter. Lines of binary data,
+// strings and other values never start with these keywords. A block without its own end (it reaches a
+// component header first, or the file ends) gets LastLine = -1 and must be reported by the caller.
 function FindCollectionBlocks(const aLines: TArray<string>): TArray<TCollectionBlock>;
 var
-  i, j, lColon: Integer;
+  i, j, lColon, lDepth: Integer;
   lTrim, lHead, lClass, lLine: string;
   lBlock: TCollectionBlock;
 begin
@@ -452,17 +480,26 @@ begin
     lBlock.Indent := Copy(aLines[i], 1, Length(aLines[i]) - Length(lTrim));
     lBlock.FirstLine := i;
     lBlock.LastLine := -1;
+    lDepth := 1;
     for j := i + 1 to High(aLines) do
     begin
-      lLine := TrimRight(aLines[j]);
-      if lLine = '' then
-        Continue;
-      if (Length(lLine) > Length(lBlock.Indent)) and StartsStr(lBlock.Indent, lLine) and
-        (lLine[Length(lBlock.Indent) + 1] = ' ') then
-        Continue;
-      if lLine = lBlock.Indent + 'end' then
-        lBlock.LastLine := j;
-      Break;
+      lLine := Trim(aLines[j]);
+      // a collection owns no components: a header here means its own end is missing
+      if IsComponentHeader(lLine) then
+        Break;
+      if IsItemStart(lLine) then
+        Inc(lDepth)
+      else if IsEndLine(lLine) then
+      begin
+        Dec(lDepth);
+        if lDepth = 0 then
+        begin
+          // the component closes with a plain "end"; "end>" here means the text is broken
+          if SameText(lLine, 'end') then
+            lBlock.LastLine := j;
+          Break;
+        end;
+      end;
     end;
     Result := Result + [lBlock];
   end;
@@ -475,11 +512,16 @@ end;
 
 // an inherited or inline block that stores images itself (it overrides the ancestor's items)
 function BlockHasImages(const aLines: TArray<string>; const aBlock: TCollectionBlock): Boolean;
+var
+  lLine: string;
 begin
   Result := False;
   for var i := aBlock.FirstLine + 1 to aBlock.LastLine - 1 do
-    if StartsText('Images = ', TrimLeft(aLines[i])) or StartsText('Image.Data = ', TrimLeft(aLines[i])) then
+  begin
+    lLine := LowerCase(aLines[i]).Replace(' ', '').Replace(#9, '');
+    if StartsStr('images=', lLine) or StartsStr('image.data=', lLine) then
       Exit(True);
+  end;
 end;
 
 function TextToBinary(const aText: string; aBinary: TStream; out aError: string): Boolean;

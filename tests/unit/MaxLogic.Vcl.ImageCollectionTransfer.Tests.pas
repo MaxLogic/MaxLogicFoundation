@@ -30,6 +30,7 @@ type
     function ImportOptions(const aMapping: string; aApply: Boolean): TImageImportOptions;
     function RunImport(const aOptions: TImageImportOptions; const aInput: string): TImageCollectionImporter;
     procedure CheckKeepsEncodingAndLines(aEncoding: TEncoding; const aLineBreak: string);
+    procedure CheckBlockEndIsFound(const aOld, aNew: string);
   public
     [Setup]
     procedure Setup;
@@ -65,6 +66,10 @@ type
     procedure AnsiTextWithUmlautsStaysAsItWas;
     [Test]
     procedure ClosingEndWithTrailingBlanksIsFound;
+    [Test]
+    procedure ClosingEndWithOtherIndentKeepsTheNextComponent;
+    [Test]
+    procedure TabIndentedDfmIsImported;
     [Test]
     procedure BlockWithoutEndIsReported;
     [Test]
@@ -217,7 +222,7 @@ function TImageCollectionTransferTests.LoadCollectionFromDfm(const aFileName: st
   aCollection: TImageCollection; aIndex: Integer): Boolean;
 var
   lLines: TArray<string>;
-  lFirst, lLast, lFound: Integer;
+  lFirst, lLast, lFound, lDepth: Integer;
   lInput: TBytesStream;
   lBinary: TMemoryStream;
 begin
@@ -225,16 +230,28 @@ begin
   lFirst := -1;
   lLast := -1;
   lFound := -1;
+  lDepth := 0;
   for var i := 0 to High(lLines) do
     if lLines[i].Contains(': TImageCollection') then
     begin
       Inc(lFound);
       if lFound = aIndex then
+      begin
         lFirst := i;
-    end else if (lFirst >= 0) and (lLines[i] = '  end') then
+        lDepth := 1;
+      end;
+    end else if lFirst >= 0 then
     begin
-      lLast := i;
-      Break;
+      // items open with "item" and close with "end" or "end>"; the collection closes with "end"
+      if lLines[i].Trim = 'item' then
+        Inc(lDepth)
+      else if (lLines[i].Trim = 'end') or lLines[i].Trim.StartsWith('end>') then
+        Dec(lDepth);
+      if lDepth = 0 then
+      begin
+        lLast := i;
+        Break;
+      end;
     end;
   Result := (lFirst >= 0) and (lLast > lFirst);
   if not Result then
@@ -769,14 +786,35 @@ begin
 end;
 
 procedure TImageCollectionTransferTests.ClosingEndWithTrailingBlanksIsFound;
+begin
+  CheckBlockEndIsFound('  end'#13#10'  object ButtonAfter', '  end   '#13#10'  object ButtonAfter');
+end;
+
+procedure TImageCollectionTransferTests.ClosingEndWithOtherIndentKeepsTheNextComponent;
+begin
+  // the collection's end and the following button are indented deeper than the collection header
+  CheckBlockEndIsFound('  end'#13#10'  object ButtonAfter: TButton'#13#10'    Left = 8'#13#10 +
+    '    Caption = ''After'''#13#10'  end'#13#10'end', '    end'#13#10'    object ButtonAfter: TButton'#13#10 +
+    '      Left = 8'#13#10'      Caption = ''After'''#13#10'  end'#13#10'end');
+end;
+
+procedure TImageCollectionTransferTests.TabIndentedDfmIsImported;
+begin
+  CheckBlockEndIsFound(#13#10'  ', #13#10#9);
+end;
+
+// imports into a DFM whose text got aOld replaced by aNew; the collection must be updated and the button after
+// it must survive
+procedure TImageCollectionTransferTests.CheckBlockEndIsFound(const aOld, aNew: string);
 var
-  lFile: string;
+  lFile, lText: string;
   lImporter: TImageCollectionImporter;
   lCollection: TImageCollection;
 begin
   lFile := WriteDfm('Blanks.dfm', CollectionText('BlankImages', ['print'], [MakePng(16, 16, $FF00FF00)]));
-  TFile.WriteAllText(lFile, TFile.ReadAllText(lFile).Replace('  end'#13#10'  object ButtonAfter',
-    '  end   '#13#10'  object ButtonAfter'), TEncoding.ANSI);
+  lText := TFile.ReadAllText(lFile);
+  Assert.Contains(lText, aOld);
+  TFile.WriteAllText(lFile, lText.Replace(aOld, aNew), TEncoding.ANSI);
   WriteSvgMaster('print.svg');
   lImporter := RunImport(ImportOptions(WriteMapping('item,master'#13#10'print,print.svg'#13#10), True), lFile);
   try
@@ -786,8 +824,9 @@ begin
     lImporter.Free;
   end;
   // the block ends at its own "end", so the following button is still there
-  Assert.IsTrue(TFile.ReadAllText(lFile).EndsWith('  object ButtonAfter: TButton'#13#10'    Left = 8'#13#10 +
-    '    Caption = ''After'''#13#10'  end'#13#10'end'#13#10), 'the button after the collection is kept');
+  lText := TFile.ReadAllText(lFile);
+  Assert.Contains(lText, 'object ButtonAfter: TButton', 'the button after the collection is kept');
+  Assert.Contains(lText, 'Caption = ''After''', 'the button after the collection is kept');
   lCollection := TImageCollection.Create(nil);
   try
     Assert.IsTrue(LoadCollectionFromDfm(lFile, lCollection));
