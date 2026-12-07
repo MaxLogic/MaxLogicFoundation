@@ -202,6 +202,8 @@
         <DCCReference Include="..\maxConsoleRunner.pas"/>
         <DCCReference Include="unit\maxConsoleRunner.Tests.pas"/>
         <DCCReference Include="unit\MaxLogicDateUtilsTests.pas"/>
+        <DCCReference Include="..\MaxLogic.MachineFingerprint.pas"/>
+        <DCCReference Include="unit\MaxLogic.MachineFingerprint.Tests.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
             <DependentOn>..\MaxLogicDefault.optset</DependentOn>

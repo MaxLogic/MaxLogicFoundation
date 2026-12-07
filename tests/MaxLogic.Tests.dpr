@@ -50,7 +50,9 @@ uses
   MaxLogic.Windows.Identity in '..\MaxLogic.Windows.Identity.pas',
   MaxLogic.Windows.Identity.Tests in 'unit\MaxLogic.Windows.Identity.Tests.pas',
   maxConsoleRunner in '..\maxConsoleRunner.pas',
-  maxConsoleRunner.Tests in 'unit\maxConsoleRunner.Tests.pas';
+  maxConsoleRunner.Tests in 'unit\maxConsoleRunner.Tests.pas',
+  MaxLogic.MachineFingerprint in '..\MaxLogic.MachineFingerprint.pas',
+  MaxLogic.MachineFingerprint.Tests in 'unit\MaxLogic.MachineFingerprint.Tests.pas';
 
 const
   cBootIdentityProbePrefix = '--probe-windows-boot-identity=';

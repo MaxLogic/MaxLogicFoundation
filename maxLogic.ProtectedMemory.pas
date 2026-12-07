@@ -153,8 +153,12 @@ var
   s, g: string;
 begin
   g := '{8F423419-0713-4E9D-8656-A516BEF1C66C}';
+  // The password protects memory of this process only and is never stored, so the
+  // deprecated fingerprint is good enough here: it only has to stay the same while we run.
+  {$WARN SYMBOL_DEPRECATED OFF}
   s := maxLogic.MachineFingerprint.GetMachineFingerprint(BytesOf('{76535522-4B82-431A-93BF-E8D60F899048}'))
     + TInternPwHolder.generate(g, fSeed).data;
+  {$WARN SYMBOL_DEPRECATED DEFAULT}
 
   PW := fPasswordSalt + SynCommons.StringToUTF8(s);
 
