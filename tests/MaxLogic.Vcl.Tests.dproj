@@ -140,12 +140,16 @@
         <iOS_AppStore1024>$(BDS)\bin\Artwork\iOS\iPhone\FM_ApplicationIcon_1024x1024.png</iOS_AppStore1024>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Base_Win32)'!=''">
+        <PostBuildEvent><![CDATA[copy /Y "$(BDS)\bin\sk4d.dll" "$(MSBuildProjectDirectory)\$(DCC_ExeOutput)"]]></PostBuildEvent>
+        <PostBuildEventExecuteWhen>Always</PostBuildEventExecuteWhen>
         <DCC_Namespace>Winapi;System.Win;Vcl;Vcl.Imaging;Data.Win;Datasnap.Win;Web.Win;Soap.Win;Xml.Win;Bde;$(DCC_Namespace)</DCC_Namespace>
         <BT_BuildType>Debug</BT_BuildType>
         <VerInfo_Keys>CompanyName=;FileDescription=$(MSBuildProjectName);FileVersion=1.0.0.0;InternalName=;LegalCopyright=;LegalTrademarks=;OriginalFilename=;ProductName=$(MSBuildProjectName);ProductVersion=1.0.0.0;Comments=;ProgramID=com.embarcadero.$(MSBuildProjectName)</VerInfo_Keys>
         <VerInfo_Locale>1033</VerInfo_Locale>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Base_Win64)'!=''">
+        <PostBuildEvent><![CDATA[copy /Y "$(BDS)\bin64\sk4d.dll" "$(MSBuildProjectDirectory)\$(DCC_ExeOutput)"]]></PostBuildEvent>
+        <PostBuildEventExecuteWhen>Always</PostBuildEventExecuteWhen>
         <DCC_Namespace>Winapi;System.Win;Vcl;Vcl.Imaging;Data.Win;Datasnap.Win;Web.Win;Soap.Win;Xml.Win;$(DCC_Namespace)</DCC_Namespace>
         <BT_BuildType>Debug</BT_BuildType>
         <VerInfo_Keys>CompanyName=;FileDescription=$(MSBuildProjectName);FileVersion=1.0.0.0;InternalName=;LegalCopyright=;LegalTrademarks=;OriginalFilename=;ProductName=$(MSBuildProjectName);ProductVersion=1.0.0.0;Comments=;ProgramID=com.embarcadero.$(MSBuildProjectName)</VerInfo_Keys>
@@ -207,6 +211,8 @@
         <DCCReference Include="unit\MaxLogic.Vcl.ImageCollectionTools.Tests.pas"/>
         <DCCReference Include="..\MaxLogic.Vcl.ButtonImage.pas"/>
         <DCCReference Include="unit\MaxLogic.Vcl.ButtonImage.Tests.pas"/>
+        <DCCReference Include="..\MaxLogic.Vcl.ImageCollectionTransfer.pas"/>
+        <DCCReference Include="unit\MaxLogic.Vcl.ImageCollectionTransfer.Tests.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
             <DependentOn>..\MaxLogicDefault.optset</DependentOn>

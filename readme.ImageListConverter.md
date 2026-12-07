@@ -266,6 +266,57 @@ Limitations:
 - `proportional-resizable` follows the image's own properties and code. A size set from outside (a parent
   that changes `Align` of its children in code, `Components[]` loops) is not seen.
 
+## Export and import of collection images
+
+`MaxLogic.Vcl.ImageCollectionTransfer` takes the images out of every `TImageCollection` in text DFMs and puts
+new ones back. Use it to replace an application's symbols with a redrawn set without touching forms or code: the
+item names stay, so every `TVirtualImageList` and `ImageName` reference keeps working.
+
+```
+ImageListConverter --export <dir> [--sheet <file.html>] [--base <dir>] <folder-or-file> ...
+ImageListConverter --import <mapping.csv> --masters <dir> [--variant <name>] [--apply [--backup]] <folder-or-file> ...
+```
+
+**Export** writes every distinct image once, as a 32-bit PNG below `<dir>\images\<width>x<height>\`, named
+after the first item that uses it plus the first 8 characters of its hash. Images are compared by size and
+pixels, not by file bytes, so the same symbol stored by five forms is one PNG. `<dir>\manifest.csv` has one row
+per use: `hash,file,width,height,state,dfm,collection,item`. `state` comes from the item name suffix
+(`_Disabled`, `_Pressed`, `_Selected`, `_Hot`, otherwise `normal`). `--sheet` also writes an HTML contact sheet:
+all images grouped by size, the largest groups first, small symbols zoomed (3× up to 32 px, 2× up to 64 px),
+pictures larger than 240 px as thumbnails, the uses in the tooltip, and a dark-background switch. State-only
+images are listed in a separate section. DFM paths in the manifest are relative to `--base` (default: the
+current folder). Inherited and inline collection blocks are skipped, because only the ancestor stores images.
+
+**Import** reads a mapping CSV. The first line names the columns `item` and `master`, optionally `dfm`;
+empty lines and lines starting with `#` are ignored:
+
+```
+item,master,dfm
+btnPrint,print.svg,
+hash:3f1c0b2e9a...,save.svg,
+btnOk,ok.png,OrderForm.dfm
+```
+
+- `item` is an item name (case-insensitive) or `hash:` plus a hash from the manifest. A hash row matches every
+  item whose smallest source has these pixels, in every DFM.
+- `master` is an SVG or PNG file below `--masters`. With `--variant dark` the tool reads `print.dark.svg`
+  instead of `print.svg`, so one mapping serves a light and a dark set.
+- `dfm` is an optional file mask. A name row with a mask must find its item in every matching DFM, otherwise
+  that DFM is reported as an error and left unchanged.
+
+For each matched item the design size is the size of its smallest source. The tool renders the master at 1×,
+1.25×, 1.5×, 2×, 2.5× and 3× of it (16 px: 16, 20, 24, 32, 40, 48) and replaces the item's sources with these
+PNGs. An SVG is drawn with its aspect ratio kept and centred. A master is rejected when its aspect ratio differs
+from the item's (more than 0.02) or, for a PNG, when it has no alpha channel. Each DFM is all-or-nothing: on
+any error in it nothing is written. Before writing, the whole new DFM must parse and every new collection block
+must load. Without `--apply` the import is a dry run that lists what would change; `--backup` keeps
+`<file>.icimp.bak` copies. Mapping rows that matched nothing are reported at the end.
+
+Both commands decode, render and encode with Skia (`System.Skia`), so the program needs `sk4d.dll` next to the
+exe; the project's post-build step copies it from `$(BDS)\bin`. `--export` and `--import` exclude each other,
+and either one replaces the conversion: the conversion options (`--glyphs`, `--include`, `--report` ...) have no
+effect on them. Exit codes are the same as for a conversion.
+
 ## Limitations
 
 - **Rounding of ±1.** The VCL path from PNG to the virtual list (WIC decode, `TBitmap` with

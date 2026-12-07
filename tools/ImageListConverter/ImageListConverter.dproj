@@ -38,6 +38,8 @@
     <Manifest_File>$(BDS)\bin\default_app.manifest</Manifest_File>
     <AppEnableRuntimeThemes>true</AppEnableRuntimeThemes>
     <AppDPIAwarenessMode>none</AppDPIAwarenessMode>
+    <PostBuildEvent><![CDATA[copy /Y "$(BDS)\bin\sk4d.dll" "$(MSBuildProjectDirectory)\$(DCC_ExeOutput)"]]></PostBuildEvent>
+    <PostBuildEventExecuteWhen>Always</PostBuildEventExecuteWhen>
     <VerInfo_IncludeVerInfo>true</VerInfo_IncludeVerInfo>
     <VerInfo_Locale>1033</VerInfo_Locale>
     <VerInfo_Keys>CompanyName=MaxLogic;FileDescription=TImageList to TVirtualImageList converter;FileVersion=1.0.0.0;InternalName=ImageListConverter;LegalCopyright=;LegalTrademarks=;OriginalFilename=ImageListConverter.exe;ProductName=MaxLogicFoundation;ProductVersion=1.0.0.0;Comments=</VerInfo_Keys>
@@ -60,6 +62,7 @@
       <MainSource>MainSource</MainSource>
     </DelphiCompile>
     <DCCReference Include="..\..\MaxLogic.Vcl.ImageListConverter.pas"/>
+    <DCCReference Include="..\..\MaxLogic.Vcl.ImageCollectionTransfer.pas"/>
     <BuildConfiguration Include="Base">
       <Key>Base</Key>
     </BuildConfiguration>

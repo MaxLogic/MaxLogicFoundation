@@ -13,6 +13,10 @@ DFM/PAS pairs at design time:
 Every conversion is rendered and compared pixel by pixel with the original before anything is written.
 Without `--apply` the tool only reports what it would do.
 
+Instead of a conversion, `--export` writes the images of every `TImageCollection` as PNGs with a manifest and an
+HTML contact sheet, and `--import` replaces mapped collection items with sources rendered from SVG or PNG masters
+(see [Export and import of collection images](../../readme.ImageListConverter.md#export-and-import-of-collection-images)).
+
 The conversion logic lives in the library unit `MaxLogic.Vcl.ImageListConverter.pas`. The full reference
 (skip rules, verification, limitations) is [readme.ImageListConverter.md](../../readme.ImageListConverter.md).
 This file covers building and running the tool.
@@ -24,7 +28,9 @@ This file covers building and running the tool.
 | `tools\ImageListConverter\ImageListConverter.dpr` / `.dproj` | Console project (Win32, Common Controls 6 manifest). |
 | `tools\ImageListConverter\Win32\Release\ImageListConverter.exe` | Build output (ignored by Git). |
 | `MaxLogic.Vcl.ImageListConverter.pas` | Scanner, converter, verifier and report writer. |
+| `MaxLogic.Vcl.ImageCollectionTransfer.pas` | Export and import of collection images (`--export`, `--import`). |
 | `tests\unit\MaxLogic.Vcl.ImageListConverter.Tests.pas` | DUnitX tests, part of `tests\MaxLogic.Vcl.Tests.dproj`. |
+| `tests\unit\MaxLogic.Vcl.ImageCollectionTransfer.Tests.pas` | DUnitX tests for export and import, same project. |
 
 ## Build
 
@@ -36,7 +42,8 @@ DelphiAIKit.exe build --project "<MaxLogicFoundation>\tools\ImageListConverter\I
 ```
 
 The exe must keep the Common Controls 6 manifest from the project; without it the tool refuses to run,
-because comctl32 v5 cannot hold 32-bit alpha images.
+because comctl32 v5 cannot hold 32-bit alpha images. It also needs `sk4d.dll` (Skia) next to it: the
+post-build step copies it from `$(BDS)\bin`, and the exe does not start without it.
 
 ## Typical run
 
@@ -82,6 +89,12 @@ image lists with `--no-imagelists` (only together with `--glyphs` or `--images`)
 | `--no-imagelists` | Leave `TImageList` alone; only with `--glyphs` or `--images`. |
 | `--force-glyph <Form.Button>` | Convert a reviewed button despite code uses (`glyph-changed-in-code`, `passed-in-code`). |
 | `--force-image <Form.Image>` | Convert a reviewed image despite code uses (`image-used-in-code`). |
+| `--export <dir>` | Write every distinct collection image as PNG plus `manifest.csv` to `<dir>`. |
+| `--sheet <file>` | With `--export`: also write the HTML contact sheet. |
+| `--base <dir>` | With `--export`: DFM paths in the manifest relative to `<dir>` (default: current folder). |
+| `--import <mapping.csv>` | Replace mapped collection items with sources rendered from masters (dry run without `--apply`; `--backup` keeps `*.icimp.bak`). |
+| `--masters <dir>` | With `--import`: folder of the SVG/PNG masters. |
+| `--variant <name>` | With `--import`: read `<master>.<name>.<ext>`, for example the `dark` set. |
 
 Exit codes: `0` no errors, `1` conversion or verification errors, `2` usage or fatal error.
 

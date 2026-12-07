@@ -3,6 +3,8 @@ program ImageListConverter;
 { Converts design-time TImageList components in text DFM/PAS pairs into TImageCollection + TVirtualImageList, and
   optionally TBitBtn/TSpeedButton glyphs into a TVirtualImageList per form and TImage pictures into TVirtualImage
   controls over a TImageCollection per form.
+  --export writes the images of all TImageCollections with a manifest and a contact sheet; --import replaces mapped
+  collection items with sources rendered from SVG or PNG masters. Both need sk4d.dll next to the exe.
   Dry run by default; see ..\..\readme.ImageListConverter.md. }
 
 {$APPTYPE CONSOLE}
@@ -12,7 +14,8 @@ uses
   System.IOUtils,
   System.StrUtils,
   System.SysUtils,
-  MaxLogic.Vcl.ImageListConverter in '..\..\MaxLogic.Vcl.ImageListConverter.pas';
+  MaxLogic.Vcl.ImageListConverter in '..\..\MaxLogic.Vcl.ImageListConverter.pas',
+  MaxLogic.Vcl.ImageCollectionTransfer in '..\..\MaxLogic.Vcl.ImageCollectionTransfer.pas';
 
 {$R *.res}
 
@@ -41,6 +44,15 @@ begin
   Writeln('  --no-imagelists        do not convert TImageList components (use with --glyphs or --images)');
   Writeln('  --force-glyph <Form.Button>  convert a reviewed button despite code uses (repeatable, ";" separates)');
   Writeln('  --force-image <Form.Image>   convert a reviewed image despite code uses (repeatable, ";" separates)');
+  Writeln;
+  Writeln('Collection images (instead of a conversion):');
+  Writeln('  --export <dir>         write every distinct TImageCollection image as PNG plus manifest.csv to <dir>');
+  Writeln('  --sheet <file>         with --export: also write the HTML contact sheet');
+  Writeln('  --base <dir>           with --export: DFM paths in the manifest relative to <dir> (default: current dir)');
+  Writeln('  --import <mapping.csv> replace mapped collection items with sources rendered from masters');
+  Writeln('  --masters <dir>        with --import: folder of the SVG/PNG masters named in the mapping');
+  Writeln('  --variant <name>       with --import: use <master>.<name>.<ext> (for example dark)');
+  Writeln('  --apply, --backup      with --import: write the DFMs (all-or-nothing per DFM), keep .icimp.bak copies');
   Writeln('  --help                 show this help');
   Writeln;
   Writeln('Exit codes: 0 = no errors, 1 = conversion or verification errors, 2 = usage or fatal error.');
@@ -52,16 +64,76 @@ begin
     aMasks := aMasks + [Trim(lMask)];
 end;
 
+function RunExport(const aOutDir, aSheet, aBase: string; aInputs: TStrings): Integer;
+var
+  lExporter: TImageCollectionExporter;
+begin
+  lExporter := TImageCollectionExporter.Create(aBase);
+  try
+    for var lInput in aInputs do
+      lExporter.AddInput(lInput);
+    lExporter.Execute;
+    lExporter.WriteFiles(aOutDir);
+    if aSheet <> '' then
+    begin
+      ForceDirectories(ExtractFilePath(aSheet));
+      TFile.WriteAllText(aSheet, lExporter.BuildContactSheet('Images of the TImageCollections'), TEncoding.UTF8);
+    end;
+    for var lMessage in lExporter.Messages do
+      Writeln(lMessage);
+    Writeln(Format('%d DFMs, %d image sources, %d distinct images written to %s', [lExporter.DfmCount,
+      lExporter.SourceCount, lExporter.Images.Count, aOutDir]));
+    if aSheet <> '' then
+      Writeln('Contact sheet: ', aSheet);
+    if lExporter.ErrorCount > 0 then
+      Result := cExitErrors
+    else
+      Result := cExitOk;
+  finally
+    lExporter.Free;
+  end;
+end;
+
+function RunImport(const aOptions: TImageImportOptions; aInputs: TStrings): Integer;
+var
+  lImporter: TImageCollectionImporter;
+begin
+  lImporter := TImageCollectionImporter.Create(aOptions);
+  try
+    for var lInput in aInputs do
+      lImporter.AddInput(lInput);
+    lImporter.Execute;
+    for var lMessage in lImporter.Messages do
+      Writeln(lMessage);
+    if aOptions.Apply then
+      Writeln(Format('%d item(s) updated in %d DFM(s)', [lImporter.UpdatedItemCount, lImporter.ChangedFiles.Count]))
+    else
+      Writeln(Format('Dry run: %d item(s) in %d DFM(s) would be updated', [lImporter.UpdatedItemCount,
+        lImporter.ChangedFiles.Count]));
+    if lImporter.ErrorCount > 0 then
+      Result := cExitErrors
+    else
+      Result := cExitOk;
+  finally
+    lImporter.Free;
+  end;
+end;
+
 function Run: Integer;
 var
   lOptions: TImageListConverterOptions;
   lConverter: TImageListConverter;
   lInputs: TStringList;
-  lReportFile, lArg: string;
+  lReportFile, lArg, lExportDir, lSheet, lBase: string;
+  lImport: TImageImportOptions;
   lIndex: Integer;
 begin
   lOptions := TImageListConverterOptions.Default;
+  lImport := TImageImportOptions.Default;
   lReportFile := '';
+  lExportDir := '';
+  lSheet := '';
+  lBase := GetCurrentDir;
   lInputs := TStringList.Create;
   try
     lIndex := 1;
@@ -85,7 +157,9 @@ begin
       else if SameText(lArg, '--no-imagelists') then
         lOptions.ConvertImageLists := False
       else if SameText(lArg, '--report') or SameText(lArg, '--include') or SameText(lArg, '--exclude') or
-        SameText(lArg, '--force-glyph') or SameText(lArg, '--force-image') then
+        SameText(lArg, '--force-glyph') or SameText(lArg, '--force-image') or SameText(lArg, '--export') or
+        SameText(lArg, '--sheet') or SameText(lArg, '--base') or SameText(lArg, '--import') or
+        SameText(lArg, '--masters') or SameText(lArg, '--variant') then
       begin
         if lIndex = ParamCount then
         begin
@@ -101,6 +175,18 @@ begin
           AddMasks(lOptions.ForceGlyphs, ParamStr(lIndex))
         else if SameText(lArg, '--force-image') then
           AddMasks(lOptions.ForceImages, ParamStr(lIndex))
+        else if SameText(lArg, '--export') then
+          lExportDir := ExpandFileName(ParamStr(lIndex))
+        else if SameText(lArg, '--sheet') then
+          lSheet := ExpandFileName(ParamStr(lIndex))
+        else if SameText(lArg, '--base') then
+          lBase := ExpandFileName(ParamStr(lIndex))
+        else if SameText(lArg, '--import') then
+          lImport.MappingFile := ExpandFileName(ParamStr(lIndex))
+        else if SameText(lArg, '--masters') then
+          lImport.MastersDir := ExpandFileName(ParamStr(lIndex))
+        else if SameText(lArg, '--variant') then
+          lImport.Variant := ParamStr(lIndex)
         else
           AddMasks(lOptions.ExcludeMasks, ParamStr(lIndex));
       end else if StartsStr('--', lArg) then
@@ -115,6 +201,24 @@ begin
     begin
       PrintUsage;
       Exit(cExitUsage);
+    end;
+    if (lExportDir <> '') and (lImport.MappingFile <> '') then
+    begin
+      Writeln(ErrOutput, '--export and --import cannot be combined.');
+      Exit(cExitUsage);
+    end;
+    if lExportDir <> '' then
+      Exit(RunExport(lExportDir, lSheet, lBase, lInputs));
+    if lImport.MappingFile <> '' then
+    begin
+      if lImport.MastersDir = '' then
+      begin
+        Writeln(ErrOutput, '--import needs --masters <dir>.');
+        Exit(cExitUsage);
+      end;
+      lImport.Apply := lOptions.Apply;
+      lImport.Backup := lOptions.Backup;
+      Exit(RunImport(lImport, lInputs));
     end;
     if lOptions.Backup and not lOptions.Apply then
       Writeln('Note: --backup has no effect without --apply.');
