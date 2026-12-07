@@ -135,6 +135,8 @@ type
     [Test]
     procedure ImageOutsideItsParentIsStillCompared;
     [Test]
+    procedure ColourKeyPngWithoutVisiblePixelsIsConverted;
+    [Test]
     procedure InterposerTFormKeepsTheInheritance;
     [Test]
     procedure AutoSizeFollowsAlign;
@@ -1988,6 +1990,45 @@ begin
     finally
       lPng.Free;
     end;
+  finally
+    lConverter.Free;
+  end;
+end;
+
+procedure TImageListConverterTests.ColourKeyPngWithoutVisiblePixelsIsConverted;
+var
+  lSource: TPngImage;
+  lConverter: TImageListConverter;
+  lFinding: TImageListFinding;
+  lPicture: string;
+  lRow: PRGBTriple;
+begin
+  // an RGB PNG without alpha channel whose tRNS colour key hides every pixel: it paints nothing, rightly
+  lSource := TPngImage.CreateBlank(COLOR_RGB, 8, 8, 8);
+  try
+    for var y := 0 to 7 do
+    begin
+      lRow := lSource.Scanline[y];
+      for var x := 0 to 7 do
+      begin
+        lRow^.rgbtBlue := 255;
+        lRow^.rgbtGreen := 255;
+        lRow^.rgbtRed := 255;
+        Inc(lRow);
+      end;
+    end;
+    lSource.TransparentColor := clWhite;
+    Assert.AreEqual(Ord(ptmBit), Ord(lSource.TransparencyMode), 'test setup: colour key transparency');
+    lPicture := PictureDataLines('TPngImage', GraphicData(lSource));
+  finally
+    lSource.Free;
+  end;
+  WriteImageForm(ImageBlock('imgKey', '', lPicture), '    imgKey: TImage;'#13#10, '');
+  lConverter := RunImageConverter(False);
+  try
+    lFinding := FindFinding(lConverter, 'imgKey');
+    Assert.AreEqual(icsConvertible, lFinding.Status, lFinding.ErrorMessage + ' ' + lFinding.Details.Text);
+    Assert.Contains(lFinding.Notes.Text, 'fully transparent');
   finally
     lConverter.Free;
   end;

@@ -6352,11 +6352,43 @@ begin
 end;
 
 function PngHasVisiblePixel(const aPng: TBytes): Boolean;
+
+  // a palette or colour-key (tRNS) PNG: a pixel is visible when drawing changes black or white
+  function DrawsAnything(aPng: TPngImage): Boolean;
+  var
+    lBlack, lWhite: TBitmap;
+  begin
+    lBlack := TBitmap.Create;
+    lWhite := TBitmap.Create;
+    try
+      for var lBitmap in [lBlack, lWhite] do
+      begin
+        lBitmap.PixelFormat := pf24bit;
+        lBitmap.SetSize(aPng.Width, aPng.Height);
+      end;
+      lBlack.Canvas.Brush.Color := clBlack;
+      lBlack.Canvas.FillRect(Rect(0, 0, aPng.Width, aPng.Height));
+      lWhite.Canvas.Brush.Color := clWhite;
+      lWhite.Canvas.FillRect(Rect(0, 0, aPng.Width, aPng.Height));
+      lBlack.Canvas.Draw(0, 0, aPng);
+      lWhite.Canvas.Draw(0, 0, aPng);
+      for var y := 0 to aPng.Height - 1 do
+        for var x := 0 to aPng.Width - 1 do
+          if (ColorToRGB(lBlack.Canvas.Pixels[x, y]) <> clBlack) or
+            (ColorToRGB(lWhite.Canvas.Pixels[x, y]) <> clWhite) then
+            Exit(True);
+      Result := False;
+    finally
+      lWhite.Free;
+      lBlack.Free;
+    end;
+  end;
+
 var
   lPng: TPngImage;
   lStream: TBytesStream;
 begin
-  // a pixel with alpha above 0; a PNG without alpha channel or transparency key is fully opaque
+  // a pixel with alpha above 0; without alpha channel, a PNG without tRNS transparency is fully opaque
   lPng := TPngImage.Create;
   lStream := TBytesStream.Create(aPng);
   try
@@ -6364,7 +6396,7 @@ begin
     if (lPng.Width = 0) or (lPng.Height = 0) then
       Exit(False);
     if not (lPng.Header.ColorType in [COLOR_RGBALPHA, COLOR_GRAYSCALEALPHA]) then
-      Exit(True);
+      Exit((lPng.TransparencyMode = ptmNone) or DrawsAnything(lPng));
     for var y := 0 to lPng.Height - 1 do
       for var x := 0 to lPng.Width - 1 do
         if lPng.AlphaScanline[y]^[x] > 0 then
