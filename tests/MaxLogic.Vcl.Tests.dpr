@@ -29,7 +29,9 @@ uses
   MaxLogic.Vcl.ButtonImage in '..\MaxLogic.Vcl.ButtonImage.pas',
   MaxLogic.Vcl.ButtonImage.Tests in 'unit\MaxLogic.Vcl.ButtonImage.Tests.pas',
   MaxLogic.Vcl.ImageCollectionTransfer in '..\MaxLogic.Vcl.ImageCollectionTransfer.pas',
-  MaxLogic.Vcl.ImageCollectionTransfer.Tests in 'unit\MaxLogic.Vcl.ImageCollectionTransfer.Tests.pas';
+  MaxLogic.Vcl.ImageCollectionTransfer.Tests in 'unit\MaxLogic.Vcl.ImageCollectionTransfer.Tests.pas',
+  MaxLogic.Vcl.ThemeMode in '..\MaxLogic.Vcl.ThemeMode.pas',
+  MaxLogic.Vcl.ThemeMode.Tests in 'unit\MaxLogic.Vcl.ThemeMode.Tests.pas';
 
 // The project resource carries the Common Controls 6 manifest that the image-list converter tests need.
 {$R MaxLogic.Vcl.Tests.res}

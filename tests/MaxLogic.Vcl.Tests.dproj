@@ -214,6 +214,8 @@
         <DCCReference Include="unit\MaxLogic.Vcl.ButtonImage.Tests.pas"/>
         <DCCReference Include="..\MaxLogic.Vcl.ImageCollectionTransfer.pas"/>
         <DCCReference Include="unit\MaxLogic.Vcl.ImageCollectionTransfer.Tests.pas"/>
+        <DCCReference Include="..\MaxLogic.Vcl.ThemeMode.pas"/>
+        <DCCReference Include="unit\MaxLogic.Vcl.ThemeMode.Tests.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
             <DependentOn>..\MaxLogicDefault.optset</DependentOn>
