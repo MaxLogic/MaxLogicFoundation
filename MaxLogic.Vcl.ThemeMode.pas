@@ -40,6 +40,9 @@ function ColorLuminance(aColor: TColor): Double;
 // Dark when the background is darker than the text drawn on it.
 function ThemeModeFromColors(aBackground, aText: TColor): TUiThemeMode;
 // The mode of a style from its form background and button text; nil means the active style.
+// The system style reads the Windows colours through GetSysColor. Where a hook answers GetSysColor with
+// the colours of the active custom style (VCLStylesUtils' Vcl.Styles.Hooks), the system style is
+// classified correctly only while it is the active style.
 function StyleThemeMode(aStyle: TCustomStyleServices = nil): TUiThemeMode;
 // True when Windows apps use the dark mode (Settings > Personalization > Colors).
 function WindowsAppsUseDarkMode: Boolean;
