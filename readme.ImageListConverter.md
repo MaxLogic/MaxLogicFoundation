@@ -26,7 +26,7 @@ ImageListConverter [options] <folder-or-file> [<folder-or-file> ...]
 | `--backup` | With `--apply`: keep `<file>.ilconv.bak` copies of the originals. |
 | `--report <file>` | Write a report; `.json` gives JSON, any other extension Markdown. |
 | `--include <mask>` | Only convert DFMs whose name matches (repeatable, `;` separates masks). |
-| `--exclude <mask>` | Never convert DFMs whose name matches (repeatable, `;` separates masks). |
+| `--exclude <mask>` | Never convert DFMs whose name matches (repeatable, `;` separates masks). With `--export`, leave matching DFMs (name or path relative to `--base`) out of the export, for example a module generated from master images. |
 | `--allow-unknown-refs` | Also convert lists referenced from unknown/third-party properties (still reported). |
 | `--glyphs` | Also convert `TBitBtn`/`TSpeedButton` glyphs (off by default). |
 | `--images` | Also convert `TImage` pictures into `TVirtualImage` controls (off by default). |
@@ -273,7 +273,7 @@ new ones back. Use it to replace an application's symbols with a redrawn set wit
 item names stay, so every `TVirtualImageList` and `ImageName` reference keeps working.
 
 ```
-ImageListConverter --export <dir> [--sheet <file.html>] [--base <dir>] <folder-or-file> ...
+ImageListConverter --export <dir> [--sheet <file.html>] [--base <dir>] [--exclude <mask>] <folder-or-file> ...
 ImageListConverter --import <mapping.csv> --masters <dir> [--variant <name>] [--sizes <w,w,...>]
                    [--collection <name>] [--apply [--backup]] <folder-or-file> ...
 ```

@@ -40,6 +40,8 @@ type
     [Test]
     procedure ExportWritesOnePngPerDistinctImageAndOneRowPerUse;
     [Test]
+    procedure ExcludeMasksLeaveMatchingDfmsOutOfTheExport;
+    [Test]
     procedure SameImageInFiveDfmsIsExportedOnceAndImportedByHashInAll;
     [Test]
     procedure SvgMasterGivesSixSourcesFromTheDesignSize;
@@ -389,6 +391,29 @@ begin
     Assert.AreEqual(Cardinal($FF00000A), PixelAt(TFile.ReadAllBytes(TPath.Combine(lOut,
       lExporter.Images[0].FileName)), 8, 8));
     Assert.Contains(lExporter.BuildContactSheet('Sheet'), 'data:image/png;base64,');
+  finally
+    lExporter.Free;
+  end;
+end;
+
+procedure TImageCollectionTransferTests.ExcludeMasksLeaveMatchingDfmsOutOfTheExport;
+var
+  lExporter: TImageCollectionExporter;
+begin
+  // a generated module (here Shared.dfm) is not part of the image map of the forms
+  WriteDfm('Form.dfm', CollectionText('FormImages', ['save'], [MakePng(16, 16, $FF102030)]));
+  WriteDfm('Shared.dfm', CollectionText('SharedImages', ['print', 'mail'], [MakePng(16, 16, $FF405060),
+    MakePng(16, 16, $FF708090)]));
+  lExporter := TImageCollectionExporter.Create(fDir);
+  try
+    lExporter.ExcludeMasks := ['shared.dfm'];
+    lExporter.AddInput(fDir);
+    lExporter.Execute;
+    Assert.AreEqual(0, lExporter.ErrorCount, lExporter.Messages.Text);
+    Assert.AreEqual(1, lExporter.DfmCount);
+    Assert.AreEqual(1, lExporter.SourceCount);
+    Assert.AreEqual(1, lExporter.Images.Count);
+    Assert.DoesNotContain(lExporter.BuildManifestCsv, 'Shared.dfm');
   finally
     lExporter.Free;
   end;

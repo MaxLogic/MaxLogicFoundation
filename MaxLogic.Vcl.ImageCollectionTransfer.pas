@@ -60,6 +60,8 @@ type
     fErrorCount: Integer;
     fDfmCount: Integer;
     fSourceCount: Integer;
+    fExcludeMasks: TArray<string>;
+    function IsExcluded(const aFileName: string): Boolean;
     procedure ExportDfm(const aFileName: string);
     procedure AddSource(const aDfm, aCollection, aItem: string; const aData: TBytes);
     procedure Error(const aMessage: string);
@@ -80,6 +82,9 @@ type
     property ErrorCount: Integer read fErrorCount;
     property DfmCount: Integer read fDfmCount;
     property SourceCount: Integer read fSourceCount;
+    /// <summary>File masks (name or path relative to the base folder) of DFMs to leave out, for example
+    /// a module generated from master images.</summary>
+    property ExcludeMasks: TArray<string> read fExcludeMasks write fExcludeMasks;
   end;
 
   TImageImportOptions = record
@@ -903,7 +908,8 @@ begin
     CollectDfmFiles(fInputs, lFiles);
     for var lFile in lFiles do
       try
-        ExportDfm(lFile);
+        if not IsExcluded(lFile) then
+          ExportDfm(lFile);
       except
         on e: Exception do
           Error(Format('%s: %s: %s', [RelativePath(fBaseDir, lFile), e.ClassName, e.Message]));
@@ -913,6 +919,14 @@ begin
     if lUninit then
       CoUninitialize;
   end;
+end;
+
+function TImageCollectionExporter.IsExcluded(const aFileName: string): Boolean;
+begin
+  Result := False;
+  for var lMask in fExcludeMasks do
+    if MatchesMask(ExtractFileName(aFileName), lMask) or MatchesMask(RelativePath(fBaseDir, aFileName), lMask) then
+      Exit(True);
 end;
 
 procedure TImageCollectionExporter.ExportDfm(const aFileName: string);

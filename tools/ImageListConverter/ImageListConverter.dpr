@@ -37,7 +37,8 @@ begin
   Writeln('  --backup               with --apply: keep <file>.ilconv.bak copies of the originals');
   Writeln('  --report <file>        write a report; .json gives JSON, anything else Markdown');
   Writeln('  --include <mask>       only convert DFMs matching the mask (repeatable, ";" separates masks)');
-  Writeln('  --exclude <mask>       never convert DFMs matching the mask (repeatable, ";" separates masks)');
+  Writeln('  --exclude <mask>       never convert DFMs matching the mask (repeatable, ";" separates masks);');
+  Writeln('                         with --export, leave them out of the export');
   Writeln('  --allow-unknown-refs   convert lists referenced by unknown/third-party properties (reported)');
   Writeln('  --glyphs               also move TBitBtn/TSpeedButton glyphs into a TVirtualImageList per form');
   Writeln('  --images               also turn TImage pictures into TVirtualImage controls over a TImageCollection');
@@ -81,12 +82,14 @@ begin
   Result := Length(aSizes) > 0;
 end;
 
-function RunExport(const aOutDir, aSheet, aBase: string; aInputs: TStrings): Integer;
+function RunExport(const aOutDir, aSheet, aBase: string; const aExcludeMasks: TArray<string>;
+  aInputs: TStrings): Integer;
 var
   lExporter: TImageCollectionExporter;
 begin
   lExporter := TImageCollectionExporter.Create(aBase);
   try
+    lExporter.ExcludeMasks := aExcludeMasks;
     for var lInput in aInputs do
       lExporter.AddInput(lInput);
     lExporter.Execute;
@@ -236,7 +239,7 @@ begin
       Exit(cExitUsage);
     end;
     if lExportDir <> '' then
-      Exit(RunExport(lExportDir, lSheet, lBase, lInputs));
+      Exit(RunExport(lExportDir, lSheet, lBase, lOptions.ExcludeMasks, lInputs));
     if lImport.MappingFile <> '' then
     begin
       if lImport.MastersDir = '' then
