@@ -52,6 +52,8 @@ begin
   Writeln('  --import <mapping.csv> replace mapped collection items with sources rendered from masters');
   Writeln('  --masters <dir>        with --import: folder of the SVG/PNG masters named in the mapping');
   Writeln('  --variant <name>       with --import: use <master>.<name>.<ext> (for example dark)');
+  Writeln('  --sizes <w,w,...>      with --import: render these source widths instead of 1x..3x of the design size');
+  Writeln('  --collection <name>    with --import: only map items of collections with this name (repeatable, ";")');
   Writeln('  --apply, --backup      with --import: write the DFMs (all-or-nothing per DFM), keep .icimp.bak copies');
   Writeln('  --help                 show this help');
   Writeln;
@@ -62,6 +64,21 @@ procedure AddMasks(var aMasks: TArray<string>; const aValue: string);
 begin
   for var lMask in aValue.Split([';'], TStringSplitOptions.ExcludeEmpty) do
     aMasks := aMasks + [Trim(lMask)];
+end;
+
+// "16,20,24" -> [16, 20, 24]; False for an empty list or a value that is not a positive number
+function ParseSizes(const aValue: string; var aSizes: TArray<Integer>): Boolean;
+var
+  lSize: Integer;
+begin
+  aSizes := nil;
+  for var lPart in aValue.Split([',', ';'], TStringSplitOptions.ExcludeEmpty) do
+  begin
+    if not TryStrToInt(Trim(lPart), lSize) or (lSize <= 0) then
+      Exit(False);
+    aSizes := aSizes + [lSize];
+  end;
+  Result := Length(aSizes) > 0;
 end;
 
 function RunExport(const aOutDir, aSheet, aBase: string; aInputs: TStrings): Integer;
@@ -159,7 +176,8 @@ begin
       else if SameText(lArg, '--report') or SameText(lArg, '--include') or SameText(lArg, '--exclude') or
         SameText(lArg, '--force-glyph') or SameText(lArg, '--force-image') or SameText(lArg, '--export') or
         SameText(lArg, '--sheet') or SameText(lArg, '--base') or SameText(lArg, '--import') or
-        SameText(lArg, '--masters') or SameText(lArg, '--variant') then
+        SameText(lArg, '--masters') or SameText(lArg, '--variant') or SameText(lArg, '--sizes') or
+        SameText(lArg, '--collection') then
       begin
         if lIndex = ParamCount then
         begin
@@ -187,6 +205,16 @@ begin
           lImport.MastersDir := ExpandFileName(ParamStr(lIndex))
         else if SameText(lArg, '--variant') then
           lImport.Variant := ParamStr(lIndex)
+        else if SameText(lArg, '--sizes') then
+        begin
+          if not ParseSizes(ParamStr(lIndex), lImport.Sizes) then
+          begin
+            Writeln(ErrOutput, 'Invalid --sizes value (expected positive widths such as 16,24,32): ', ParamStr(lIndex));
+            Exit(cExitUsage);
+          end;
+        end
+        else if SameText(lArg, '--collection') then
+          AddMasks(lImport.Collections, ParamStr(lIndex))
         else
           AddMasks(lOptions.ExcludeMasks, ParamStr(lIndex));
       end else if StartsStr('--', lArg) then

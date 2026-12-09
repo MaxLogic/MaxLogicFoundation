@@ -94,6 +94,12 @@ type
     Backup: Boolean;
     /// <summary>Factors of the design size that get a source; default 1, 1.25, 1.5, 2, 2.5, 3.</summary>
     Scales: TArray<Single>;
+    /// <summary>When set, the source widths to render instead of Scales; each height keeps the item's
+    /// aspect ratio. For a collection shared by lists of several sizes (16 px and 45 px symbols).</summary>
+    Sizes: TArray<Integer>;
+    /// <summary>When set, only items of collections with one of these component names are mapped, so a light
+    /// and a dark collection with the same item names in one DFM can get different masters.</summary>
+    Collections: TArray<string>;
     class function Default: TImageImportOptions; static;
   end;
 
@@ -1420,6 +1426,8 @@ begin
     begin
       lCollection := TImageCollection.Create(nil);
       lCollections.Add(lCollection);
+      if (Length(fOptions.Collections) > 0) and not MatchText(lBlocks[b].Name, fOptions.Collections) then
+        Continue;
       if lBlocks[b].Problem <> '' then
       begin
         Error(Format('%s %s: %s', [aFileName, lBlocks[b].Name, lBlocks[b].Problem]));
@@ -1533,13 +1541,29 @@ begin
         Continue;
       end;
       lSizes.Clear;
-      for var lScale in fOptions.Scales do
+      if Length(fOptions.Sizes) > 0 then
       begin
-        lW := Round(lDesignWidth * lScale);
-        lH := Round(lDesignHeight * lScale);
-        if (lW > 0) and (lH > 0) and not lSizes.Contains(Point(lW, lH)) then
-          lSizes.Add(Point(lW, lH));
-      end;
+        for var lSizeWidth in fOptions.Sizes do
+        begin
+          lW := lSizeWidth;
+          lH := Round(lSizeWidth * lDesignHeight / lDesignWidth);
+          if (lW > 0) and (lH > 0) and not lSizes.Contains(Point(lW, lH)) then
+            lSizes.Add(Point(lW, lH));
+        end;
+        // ascending, as TImageCollection takes the first source that is large enough
+        lSizes.Sort(TComparer<TPoint>.Construct(
+          function(const aLeft, aRight: TPoint): Integer
+          begin
+            Result := aLeft.X - aRight.X;
+          end));
+      end else
+        for var lScale in fOptions.Scales do
+        begin
+          lW := Round(lDesignWidth * lScale);
+          lH := Round(lDesignHeight * lScale);
+          if (lW > 0) and (lH > 0) and not lSizes.Contains(Point(lW, lH)) then
+            lSizes.Add(Point(lW, lH));
+        end;
       lItem.SourceImages.Clear;
       for var lSize in lSizes do
       begin

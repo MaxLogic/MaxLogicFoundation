@@ -274,7 +274,8 @@ item names stay, so every `TVirtualImageList` and `ImageName` reference keeps wo
 
 ```
 ImageListConverter --export <dir> [--sheet <file.html>] [--base <dir>] <folder-or-file> ...
-ImageListConverter --import <mapping.csv> --masters <dir> [--variant <name>] [--apply [--backup]] <folder-or-file> ...
+ImageListConverter --import <mapping.csv> --masters <dir> [--variant <name>] [--sizes <w,w,...>]
+                   [--collection <name>] [--apply [--backup]] <folder-or-file> ...
 ```
 
 **Export** writes every distinct image once, as a 32-bit PNG below `<dir>\images\<width>x<height>\`, named
@@ -312,7 +313,11 @@ btnOk,ok.png,OrderForm.dfm
 
 For each matched item the design size is the size of its smallest source. The tool renders the master at 1×,
 1.25×, 1.5×, 2×, 2.5× and 3× of it (16 px: 16, 20, 24, 32, 40, 48) and replaces the item's sources with these
-PNGs. An SVG is drawn with its aspect ratio kept and centred. A master is rejected when its aspect ratio differs
+PNGs. `--sizes 16,20,24,32,40,48,64,96` renders these widths instead (each height keeps the item's aspect
+ratio, the sources stay in ascending order); use it for a collection that lists of several sizes share, so a
+16 px list and a 45 px dialog image both find a sharp source. `--collection <name>` (repeatable, `;` separates
+names) maps only items of collections with that component name, so a light and a dark collection with the same
+item names in one DFM can be filled from the light and the dark masters in two runs. An SVG is drawn with its aspect ratio kept and centred. A master is rejected when its aspect ratio differs
 from the item's (more than 0.02) or, for a PNG, when it has no alpha channel. Only the image data of the
 collection block changes: its header line (including a child position such as `[2]`), the rest of the DFM, its
 encoding, BOM and line breaks stay as they were. Every new DFM must parse and every new collection block must

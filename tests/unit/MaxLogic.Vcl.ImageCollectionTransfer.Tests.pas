@@ -62,6 +62,10 @@ type
     [Test]
     procedure VariantSelectsTheDarkMaster;
     [Test]
+    procedure SizesReplaceTheScalesOfTheDesignSize;
+    [Test]
+    procedure CollectionOptionLeavesOtherCollectionsWithTheSameItemNames;
+    [Test]
     procedure Utf8BomAndLfStayAsTheyWere;
     [Test]
     procedure AnsiTextWithUmlautsStaysAsItWas;
@@ -731,6 +735,85 @@ begin
     Assert.IsTrue(LoadCollectionFromDfm(lFile, lCollection, 1));
     Assert.AreEqual('print', lCollection.Images[0].Name);
     Assert.AreEqual(6, lCollection.Images[0].SourceImages.Count);
+  finally
+    lCollection.Free;
+  end;
+end;
+
+procedure TImageCollectionTransferTests.SizesReplaceTheScalesOfTheDesignSize;
+const
+  cSizes: array [0 .. 3] of Integer = (16, 24, 64, 96);
+var
+  lFile: string;
+  lOptions: TImageImportOptions;
+  lImporter: TImageCollectionImporter;
+  lCollection: TImageCollection;
+  lItem: TImageCollectionItem;
+begin
+  lFile := WriteDfm('Sizes.dfm', CollectionText('SizeImages', ['print'], [MakePng(16, 16, $FF00FF00)]));
+  WriteSvgMaster('print.svg');
+  lOptions := ImportOptions(WriteMapping('item,master'#13#10'print,print.svg'#13#10), True);
+  lOptions.Sizes := [96, 16, 64, 24];
+  lImporter := RunImport(lOptions, lFile);
+  try
+    Assert.AreEqual(0, lImporter.ErrorCount, lImporter.Messages.Text);
+    Assert.AreEqual(1, lImporter.UpdatedItemCount);
+  finally
+    lImporter.Free;
+  end;
+  lCollection := TImageCollection.Create(nil);
+  try
+    Assert.IsTrue(LoadCollectionFromDfm(lFile, lCollection));
+    lItem := lCollection.Images[0];
+    // the sources come in ascending size, as TImageCollection picks the first one large enough
+    Assert.AreEqual(Length(cSizes), lItem.SourceImages.Count);
+    for var i := 0 to High(cSizes) do
+    begin
+      Assert.AreEqual(cSizes[i], lItem.SourceImages[i].Image.Width);
+      Assert.AreEqual(cSizes[i], lItem.SourceImages[i].Image.Height);
+    end;
+  finally
+    lCollection.Free;
+  end;
+end;
+
+procedure TImageCollectionTransferTests.CollectionOptionLeavesOtherCollectionsWithTheSameItemNames;
+var
+  lFile: string;
+  lOptions: TImageImportOptions;
+  lImporter: TImageCollectionImporter;
+  lCollection: TImageCollection;
+begin
+  // a light and a dark collection with the same item names in one DFM: each gets its own master set
+  lFile := WriteDfm('LightDark.dfm', CollectionText('icLight', ['print'], [MakePng(16, 16, $FF00FF00)]),
+    CollectionText('icDark', ['print'], [MakePng(16, 16, $FF00FF00)]));
+  WriteSvgMaster('print.svg', 'red');
+  WriteSvgMaster('print.dark.svg', 'blue');
+  lOptions := ImportOptions(WriteMapping('item,master'#13#10'print,print.svg'#13#10), True);
+  lOptions.Collections := ['icDark'];
+  lOptions.Variant := 'dark';
+  lImporter := RunImport(lOptions, lFile);
+  try
+    Assert.AreEqual(0, lImporter.ErrorCount, lImporter.Messages.Text);
+    Assert.AreEqual(1, lImporter.UpdatedItemCount);
+  finally
+    lImporter.Free;
+  end;
+  lCollection := TImageCollection.Create(nil);
+  try
+    // the light collection keeps its one green source
+    Assert.IsTrue(LoadCollectionFromDfm(lFile, lCollection, 0));
+    Assert.AreEqual(1, lCollection.Images[0].SourceImages.Count);
+    Assert.AreEqual(Cardinal($FF00FF00), PixelAt(SourceBytes(lCollection.Images[0], 0), 8, 8));
+  finally
+    lCollection.Free;
+  end;
+  lCollection := TImageCollection.Create(nil);
+  try
+    // the dark one got the blue master in six sizes
+    Assert.IsTrue(LoadCollectionFromDfm(lFile, lCollection, 1));
+    Assert.AreEqual(6, lCollection.Images[0].SourceImages.Count);
+    Assert.AreEqual(Cardinal($FF0000FF), PixelAt(SourceBytes(lCollection.Images[0], 0), 8, 8));
   finally
     lCollection.Free;
   end;
