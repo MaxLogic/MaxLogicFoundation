@@ -5,6 +5,7 @@ program ImageListConverter;
   controls over a TImageCollection per form.
   --export writes the images of all TImageCollections with a manifest and a contact sheet; --import replaces mapped
   collection items with sources rendered from SVG or PNG masters. Both need sk4d.dll next to the exe.
+  --share moves forms from their own TImageCollection copies onto one shared collection of a data module.
   Dry run by default; see ..\..\readme.ImageListConverter.md. }
 
 {$APPTYPE CONSOLE}
@@ -15,7 +16,8 @@ uses
   System.StrUtils,
   System.SysUtils,
   MaxLogic.Vcl.ImageListConverter in '..\..\MaxLogic.Vcl.ImageListConverter.pas',
-  MaxLogic.Vcl.ImageCollectionTransfer in '..\..\MaxLogic.Vcl.ImageCollectionTransfer.pas';
+  MaxLogic.Vcl.ImageCollectionTransfer in '..\..\MaxLogic.Vcl.ImageCollectionTransfer.pas',
+  MaxLogic.Vcl.ImageCollectionShare in '..\..\MaxLogic.Vcl.ImageCollectionShare.pas';
 
 {$R *.res}
 
@@ -56,6 +58,16 @@ begin
   Writeln('  --sizes <w,w,...>      with --import: render these source widths instead of 1x..3x of the design size');
   Writeln('  --collection <name>    with --import: only map items of collections with this name (repeatable, ";")');
   Writeln('  --apply, --backup      with --import: write the DFMs (all-or-nothing per DFM), keep .icimp.bak copies');
+  Writeln;
+  Writeln('Shared collection (instead of a conversion):');
+  Writeln('  --share <mapping.csv>  move forms from their own TImageCollection onto the shared collection; the');
+  Writeln('                         mapping has the columns hash,width,height,state,concept,decision,...');
+  Writeln('  --shared-dfm <file>    with --share: the text DFM of the module that owns the shared collection');
+  Writeln('  --shared-collection <Module.Collection>  with --share: for example SharedImagesDM.icIcons');
+  Writeln('  --shared-unit <name>   with --share: the unit added to the implementation uses clause');
+  Writeln('  --apply, --backup      with --share: write each DFM/PAS pair (all-or-nothing), keep .icshare.bak copies');
+  Writeln('  --report <file>        with --share: write a Markdown report');
+  Writeln('  --include, --exclude   with --share: which DFMs to change (all inputs still count as references)');
   Writeln('  --help                 show this help');
   Writeln;
   Writeln('Exit codes: 0 = no errors, 1 = conversion or verification errors, 2 = usage or fatal error.');
@@ -139,6 +151,35 @@ begin
   end;
 end;
 
+function RunShare(const aOptions: TImageShareOptions; const aReportFile: string; aInputs: TStrings): Integer;
+var
+  lSharer: TImageCollectionSharer;
+begin
+  lSharer := TImageCollectionSharer.Create(aOptions);
+  try
+    for var lInput in aInputs do
+      lSharer.AddInput(lInput);
+    lSharer.Execute;
+    for var lMessage in lSharer.Messages do
+      Writeln(lMessage);
+    if lSharer.Fatal then
+      Exit(cExitUsage);
+    Writeln(lSharer.BuildSummaryText);
+    if aReportFile <> '' then
+    begin
+      ForceDirectories(ExtractFilePath(aReportFile));
+      TFile.WriteAllText(aReportFile, lSharer.BuildMarkdownReport, TEncoding.UTF8);
+      Writeln('Report: ', aReportFile);
+    end;
+    if lSharer.ErrorCount > 0 then
+      Result := cExitErrors
+    else
+      Result := cExitOk;
+  finally
+    lSharer.Free;
+  end;
+end;
+
 function Run: Integer;
 var
   lOptions: TImageListConverterOptions;
@@ -146,10 +187,12 @@ var
   lInputs: TStringList;
   lReportFile, lArg, lExportDir, lSheet, lBase: string;
   lImport: TImageImportOptions;
+  lShare: TImageShareOptions;
   lIndex: Integer;
 begin
   lOptions := TImageListConverterOptions.Default;
   lImport := TImageImportOptions.Default;
+  lShare := TImageShareOptions.Default;
   lReportFile := '';
   lExportDir := '';
   lSheet := '';
@@ -180,7 +223,8 @@ begin
         SameText(lArg, '--force-glyph') or SameText(lArg, '--force-image') or SameText(lArg, '--export') or
         SameText(lArg, '--sheet') or SameText(lArg, '--base') or SameText(lArg, '--import') or
         SameText(lArg, '--masters') or SameText(lArg, '--variant') or SameText(lArg, '--sizes') or
-        SameText(lArg, '--collection') then
+        SameText(lArg, '--collection') or SameText(lArg, '--share') or SameText(lArg, '--shared-dfm') or
+        SameText(lArg, '--shared-collection') or SameText(lArg, '--shared-unit') then
       begin
         if lIndex = ParamCount then
         begin
@@ -218,6 +262,14 @@ begin
         end
         else if SameText(lArg, '--collection') then
           AddMasks(lImport.Collections, ParamStr(lIndex))
+        else if SameText(lArg, '--share') then
+          lShare.MappingFile := ExpandFileName(ParamStr(lIndex))
+        else if SameText(lArg, '--shared-dfm') then
+          lShare.SharedDfm := ExpandFileName(ParamStr(lIndex))
+        else if SameText(lArg, '--shared-collection') then
+          lShare.SharedCollection := ParamStr(lIndex)
+        else if SameText(lArg, '--shared-unit') then
+          lShare.SharedUnit := ParamStr(lIndex)
         else
           AddMasks(lOptions.ExcludeMasks, ParamStr(lIndex));
       end else if StartsStr('--', lArg) then
@@ -233,10 +285,26 @@ begin
       PrintUsage;
       Exit(cExitUsage);
     end;
-    if (lExportDir <> '') and (lImport.MappingFile <> '') then
+    if Ord(lExportDir <> '') + Ord(lImport.MappingFile <> '') + Ord(lShare.MappingFile <> '') > 1 then
     begin
-      Writeln(ErrOutput, '--export and --import cannot be combined.');
+      Writeln(ErrOutput, '--export, --import and --share cannot be combined.');
       Exit(cExitUsage);
+    end;
+    if lShare.MappingFile <> '' then
+    begin
+      if (lShare.SharedDfm = '') or (lShare.SharedCollection = '') or (lShare.SharedUnit = '') then
+      begin
+        Writeln(ErrOutput, '--share needs --shared-dfm, --shared-collection and --shared-unit.');
+        Exit(cExitUsage);
+      end;
+      if lOptions.Backup and not lOptions.Apply then
+        Writeln('Note: --backup has no effect without --apply.');
+      lShare.Apply := lOptions.Apply;
+      lShare.Backup := lOptions.Backup;
+      lShare.IncludeMasks := lOptions.IncludeMasks;
+      lShare.ExcludeMasks := lOptions.ExcludeMasks;
+      lShare.BaseDir := lBase;
+      Exit(RunShare(lShare, lReportFile, lInputs));
     end;
     if lExportDir <> '' then
       Exit(RunExport(lExportDir, lSheet, lBase, lOptions.ExcludeMasks, lInputs));

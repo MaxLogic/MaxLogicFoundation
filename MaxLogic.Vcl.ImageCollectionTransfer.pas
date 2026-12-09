@@ -171,6 +171,21 @@ function DecodeImagePixels(const aData: TBytes; out aWidth, aHeight: Integer; ou
 /// <summary>The hash the export and the mapping use for an image.</summary>
 function ImagePixelHash(aWidth, aHeight: Integer; const aPixels: TBytes): string;
 
+type
+  TCollectionItemHashes = record
+    Name: string;
+    /// <summary>The hash of each source as the export writes it to manifest.csv; '' for a source that cannot be
+    /// decoded.</summary>
+    Hashes: TArray<string>;
+  end;
+
+/// <summary>Loads the DFM text of one TImageCollection block ("object Name: TImageCollection" .. "end") and
+/// returns every item with the export hash of each of its sources.</summary>
+function ReadCollectionHashes(const aBlockText: string; out aItems: TArray<TCollectionItemHashes>;
+  out aError: string): Boolean;
+/// <summary>Splits one CSV line (comma separated, double quotes around fields with commas or quotes).</summary>
+function SplitCsvLine(const aLine: string): TArray<string>;
+
 implementation
 
 uses
@@ -829,6 +844,43 @@ begin
     Inc(i);
   end;
   Result := Result + [Trim(lField)];
+end;
+
+function SplitCsvLine(const aLine: string): TArray<string>;
+begin
+  Result := CsvSplit(aLine);
+end;
+
+function ReadCollectionHashes(const aBlockText: string; out aItems: TArray<TCollectionItemHashes>;
+  out aError: string): Boolean;
+var
+  lCollection: TImageCollection;
+  lItem: TImageCollectionItem;
+  lWidth, lHeight: Integer;
+  lPixels: TBytes;
+begin
+  aItems := nil;
+  lCollection := TImageCollection.Create(nil);
+  try
+    Result := LoadCollection(aBlockText, lCollection, aError);
+    if not Result then
+      Exit;
+    SetLength(aItems, lCollection.Images.Count);
+    for var i := 0 to lCollection.Images.Count - 1 do
+    begin
+      lItem := lCollection.Images[i];
+      aItems[i].Name := lItem.Name;
+      SetLength(aItems[i].Hashes, lItem.SourceImages.Count);
+      // the same decode and hash as TImageCollectionExporter.AddSource, so the hashes match manifest.csv
+      for var j := 0 to lItem.SourceImages.Count - 1 do
+        if DecodeImagePixels(SourceBytes(lItem.SourceImages[j]), lWidth, lHeight, lPixels) then
+          aItems[i].Hashes[j] := ImagePixelHash(lWidth, lHeight, lPixels)
+        else
+          aItems[i].Hashes[j] := '';
+    end;
+  finally
+    lCollection.Free;
+  end;
 end;
 
 function HtmlEscape(const aValue: string): string;

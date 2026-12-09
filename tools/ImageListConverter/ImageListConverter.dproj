@@ -63,6 +63,7 @@
     </DelphiCompile>
     <DCCReference Include="..\..\MaxLogic.Vcl.ImageListConverter.pas"/>
     <DCCReference Include="..\..\MaxLogic.Vcl.ImageCollectionTransfer.pas"/>
+    <DCCReference Include="..\..\MaxLogic.Vcl.ImageCollectionShare.pas"/>
     <BuildConfiguration Include="Base">
       <Key>Base</Key>
     </BuildConfiguration>

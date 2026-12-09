@@ -16,6 +16,8 @@ Without `--apply` the tool only reports what it would do.
 Instead of a conversion, `--export` writes the images of every `TImageCollection` as PNGs with a manifest and an
 HTML contact sheet, and `--import` replaces mapped collection items with sources rendered from SVG or PNG masters
 (see [Export and import of collection images](../../readme.ImageListConverter.md#export-and-import-of-collection-images)).
+`--share` moves forms from their own `TImageCollection` copies onto one shared collection of a data module
+(see [Shared collection](../../readme.ImageListConverter.md#shared-collection)).
 
 The conversion logic lives in the library unit `MaxLogic.Vcl.ImageListConverter.pas`. The full reference
 (skip rules, verification, limitations) is [readme.ImageListConverter.md](../../readme.ImageListConverter.md).
@@ -30,7 +32,9 @@ This file covers building and running the tool.
 | `MaxLogic.Vcl.ImageListConverter.pas` | Scanner, converter, verifier and report writer. |
 | `MaxLogic.Vcl.ImageCollectionTransfer.pas` | Export and import of collection images (`--export`, `--import`). |
 | `tests\unit\MaxLogic.Vcl.ImageListConverter.Tests.pas` | DUnitX tests, part of `tests\MaxLogic.Vcl.Tests.dproj`. |
+| `MaxLogic.Vcl.ImageCollectionShare.pas` | Moving forms onto a shared collection (`--share`). |
 | `tests\unit\MaxLogic.Vcl.ImageCollectionTransfer.Tests.pas` | DUnitX tests for export and import, same project. |
+| `tests\unit\MaxLogic.Vcl.ImageCollectionShare.Tests.pas` | DUnitX tests for the share mode, same project. |
 
 ## Build
 

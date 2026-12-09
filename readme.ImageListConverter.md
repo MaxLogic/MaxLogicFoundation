@@ -12,6 +12,8 @@ With `--glyphs` it also moves the `Glyph` bitmaps of `TBitBtn` and `TSpeedButton
 `TVirtualImageList` per form and glyph size, so button symbols scale too (see [Button glyphs](#button-glyphs)).
 With `--images` it turns `TImage` controls with a design-time picture into `TVirtualImage` controls over one
 `TImageCollection` per form (see [TImage pictures](#timage-pictures)).
+With `--share` it moves forms from their own `TImageCollection` copies onto one shared collection in a data
+module (see [Shared collection](#shared-collection)).
 
 ## Usage
 
@@ -338,6 +340,69 @@ Both commands decode, render and encode with Skia (`System.Skia`), so the progra
 exe; the project's post-build step copies it from `$(BDS)\bin`. `--export` and `--import` exclude each other,
 and either one replaces the conversion: the conversion options (`--glyphs`, `--include`, `--report` ...) have no
 effect on them. Exit codes are the same as for a conversion.
+
+## Shared collection
+
+`MaxLogic.Vcl.ImageCollectionShare` moves forms onto one shared `TImageCollection` in a data module, for example
+`SharedImagesDM.icIcons` in unit `SharedImages`, whose items are named after icon concepts (`Print`, `Save`,
+`Delete`). A form then keeps its `TVirtualImageList` and `TVirtualImage` controls but no copy of the images.
+
+```
+ImageListConverter --share <mapping.csv> --shared-dfm <module.dfm> --shared-collection <Module.Collection>
+                   --shared-unit <unit> [--apply [--backup]] [--report <file.md>]
+                   [--include <mask>] [--exclude <mask>] <folder-or-file> ...
+```
+
+The mapping is a UTF-8 CSV (a BOM is fine) with the header
+`hash,width,height,state,concept,decision,uses,first_use,note`; the tool reads `hash`, `state`, `concept` and
+`decision`. `hash` is the hash that `--export`
+writes to `manifest.csv` for each source image (computed by the same code), `state` is `normal`, `disabled` or
+`pressed`, and `decision` is `replace`, `keep` or `drop`. Two rows for one hash must agree, and a `replace` row
+needs a concept. The item names of the shared collection are read from `--shared-dfm`; that DFM is never
+changed or scanned.
+
+A collection moves only when all of this holds; otherwise it is reported with the reason and left alone:
+
+- every source of every item has a mapping row with the decision `replace` (reasons `unmapped image`,
+  `keep-only`, `drop-only`, `keep/drop`, `mixed decisions`; a collection without items is `empty`);
+- the sources of one item give one concept (`conflicting concepts`), and every concept is an item of the shared
+  collection (`concept missing in shared collection`);
+- the unit declares it in exactly one `Name: TImageCollection;` line of the form class and uses the identifier
+  nowhere else (`field declaration`, `code reference`; a missing unit is `no unit`);
+- no other input DFM refers to `Form.Collection`, and no descendant form or frame instance of the form uses the
+  name in its DFM or unit (`other DFM reference`, `code reference`);
+- in its own DFM only `TVirtualImageList.ImageCollection` and `TVirtualImage.ImageCollection` refer to it
+  (`unhandled reference`); a list with `AutoFill = True` is not moved (`AutoFill list`), and every list item and
+  image must show an item of the collection (`unresolved item`);
+- neither the collection nor a control the move changes sits in an `inherited` or `inline` block
+  (`inherited/inline`), and every property it changes has lines of its own (`DFM layout`).
+
+All input DFMs count as references, also those that `--include`/`--exclude` leave unchanged. A move changes,
+in the same DFM:
+
+- each `TVirtualImageList` bound to the collection: `ImageCollection = <Module.Collection>`; each item loses
+  `CollectionIndex` (the default -1 makes the list look the item up by `CollectionName`) and gets
+  `CollectionName = '<concept>'`; its `Name` stays, as does the item order, so code and buttons that address items
+  by index or name keep working (`Name` follows `CollectionName` in the DFM and overrides the name the
+  `CollectionName` setter assigns). The list gets `DisabledGrayscale = True`.
+- buttons whose `DisabledImageIndex` or `DisabledImageName` (through `DisabledImages`, otherwise `Images`) points to
+  a list item whose sources all have the state `disabled`: the property goes, because that item now shows the
+  normal concept; a disabled button then draws the list's own disabled image (grayscale, `DisabledOpacity`).
+  `PressedImageIndex` and the other state indexes stay: a pressed item maps to the same concept.
+- each `TVirtualImage` bound to the collection: `ImageCollection = <Module.Collection>`, `ImageIndex = -1` and
+  `ImageName = '<concept>'`. `TCustomVirtualImage.CheckImageIndex` looks the index up by `ImageName` before each
+  paint, so the image does not depend on the item order of the shared collection.
+- the collection block goes from the DFM and its field line from the unit; the shared unit is appended to the
+  implementation uses clause (or a new clause is added after `implementation`) unless either clause names it.
+
+Before anything is written, the new DFM must convert with `ObjectTextToBinary`, every `CollectionName` and
+`ImageName` bound to the shared collection must be one of its items, and neither file may still use a moved
+collection; otherwise the pair is reported as an error and nothing is written for it. Without `--apply` the run
+is a dry run that reports what would change; with `--apply` each DFM/PAS pair is replaced through temporary files,
+all or nothing (`--backup` keeps `<file>.icshare.bak` copies). Encodings, BOMs and line breaks stay as they were.
+The run prints one summary line (DFMs scanned, collections moved, collections skipped by reason); `--report`
+writes the full list as Markdown. Exit codes: `0` no errors, `1` errors, `2` usage error or an unreadable mapping or
+shared module. Moving needs `sk4d.dll` next to the exe, like `--export`.
 
 ## Limitations
 

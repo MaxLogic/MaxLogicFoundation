@@ -30,6 +30,8 @@ uses
   MaxLogic.Vcl.ButtonImage.Tests in 'unit\MaxLogic.Vcl.ButtonImage.Tests.pas',
   MaxLogic.Vcl.ImageCollectionTransfer in '..\MaxLogic.Vcl.ImageCollectionTransfer.pas',
   MaxLogic.Vcl.ImageCollectionTransfer.Tests in 'unit\MaxLogic.Vcl.ImageCollectionTransfer.Tests.pas',
+  MaxLogic.Vcl.ImageCollectionShare in '..\MaxLogic.Vcl.ImageCollectionShare.pas',
+  MaxLogic.Vcl.ImageCollectionShare.Tests in 'unit\MaxLogic.Vcl.ImageCollectionShare.Tests.pas',
   MaxLogic.Vcl.ThemeMode in '..\MaxLogic.Vcl.ThemeMode.pas',
   MaxLogic.Vcl.ThemeMode.Tests in 'unit\MaxLogic.Vcl.ThemeMode.Tests.pas';
 
