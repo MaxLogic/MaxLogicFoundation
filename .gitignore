@@ -85,6 +85,8 @@ temp*.json
 tmp*.md
 .tmp*
 /tests/dunitx-vcl-results.xml
+/tests/dunitx-linux-results.xml
+/tests/MaxLogic.Linux.Tests
 /tests/.wsl-bat-launcher.gfazqF.cmd
 
 ## Delphi / IDE files

@@ -65,6 +65,7 @@ type
     [Test] procedure FastComparer_DictionaryIntegration;
     [Test] procedure FastComparer_HashBoundaryCoverage;
     [Test] procedure FastComparer_VeryLargeInput;
+    [Test] procedure FastComparer_DirectInstanceParityAndCrossWidthBoundaries;
 
     [Test] procedure Utf8Comparer_OrdinalBytesAndDictionary;
     [Test] procedure Utf8Comparer_IgnoreCaseUnicodeAndDictionary;
@@ -721,7 +722,7 @@ var
   b: TBytes;
 begin
   b := Utf8TruncateByCodePoint('€A', 3);
-  Assert.AreEqual(3, Length(b));
+  Assert.AreEqual<Integer>(3, Length(b));
   Assert.AreEqual(Byte($E2), b[0]);
   Assert.AreEqual(Byte($82), b[1]);
   Assert.AreEqual(Byte($AC), b[2]);
@@ -748,10 +749,10 @@ var
 begin
   // Letters present -> StrToFloatWCC raises
   Assert.WillRaise(
-    procedure
+    TTestLocalMethod(procedure
     begin
       StrToFloatWCC('123x');
-    end,
+    end),
     EConvertError);
 
   // TryStrToFloatWCC returns False
@@ -759,10 +760,10 @@ begin
 
   // Empty string scenarios
   Assert.WillRaise(
-    procedure
+    TTestLocalMethod(procedure
     begin
       StrToFloatWCC('');
-    end,
+    end),
     EConvertError);
   Assert.IsFalse(TryStrToFloatWCC('', d));
   Assert.AreEqual(42.5, StrToFLoatWccDef('', 42.5), 1e-12);
@@ -881,9 +882,9 @@ var
   b: TBytes;
 begin
   b := Utf8TruncateByCodePoint('Hello', 0);
-  Assert.AreEqual(0, Length(b));
+  Assert.AreEqual<Integer>(0, Length(b));
   b := Utf8TruncateByCodePoint('Hello', -5);
-  Assert.AreEqual(0, Length(b));
+  Assert.AreEqual<Integer>(0, Length(b));
 end;
 
 procedure TMaxLogicStrUtilsTests.ExpandEnvVars_CustomTokens_Windows;
@@ -1070,7 +1071,7 @@ var
   ok: Boolean;
 begin
   arr := Split(',', 'a,b,c');
-  Assert.AreEqual(3, Length(arr));
+  Assert.AreEqual<Integer>(3, Length(arr));
   Assert.AreEqual('a', arr[0]);
   Assert.AreEqual('c', arr[2]);
 
@@ -1090,7 +1091,7 @@ begin
 
   ok := SplitInHalfBy('ab', ':', parts);
   Assert.IsFalse(ok);
-  Assert.AreEqual(1, Length(parts));
+  Assert.AreEqual<Integer>(1, Length(parts));
   Assert.AreEqual('ab', parts[0]);
 
   Assert.AreEqual('1,2,3', Join(',', [1, 2, 3]));
@@ -1129,7 +1130,7 @@ begin
   // empty
   s := BytesToRawStr(nil);
   b2 := RawStrToBytes(s);
-  Assert.AreEqual(0, Length(b2));
+  Assert.AreEqual<Integer>(0, Length(b2));
 end;
 
 procedure TMaxLogicStrUtilsTests.ExtractString_AdjacentMarkers_EmptyValue;
@@ -1276,10 +1277,10 @@ begin
   lRegex := TRegEx.Create('(\d+)');
   lResult := lRegex.Replace(
     'abc123def',
-    function(const aMatch: TMatch): string
+    TMatchEvaluatorProc(function(const aMatch: TMatch): string
     begin
       Result := '[' + aMatch.Value + ']';
-    end);
+    end));
   Assert.AreEqual('abc[123]def', lResult);
 end;
 
@@ -1774,20 +1775,20 @@ begin
   Assert.IsFalse(StringMatches(UTF8String('A'), UTF8String('[!a-z]'), False));
   Assert.IsTrue(StringMatches(UTF8String('a'#0'b'), UTF8String('a?b')));
   Assert.WillRaise(
-    procedure
+    TTestLocalMethod(procedure
     begin
       StringMatches(UTF8String(''), UTF8String('[abc'));
-    end, EMaskException);
+    end), EMaskException);
   Assert.WillRaise(
-    procedure
+    TTestLocalMethod(procedure
     begin
       StringMatches(UTF8String('x'), UTF8String('[z-a]'));
-    end, EMaskException);
+    end), EMaskException);
   Assert.WillRaise(
-    procedure
+    TTestLocalMethod(procedure
     begin
       StringMatches(UTF8String('x'), UTF8String('[]'));
-    end, EMaskException);
+    end), EMaskException);
   lFilter := TFilterExUtf8.Create('*[!0-9].txt');
   Assert.IsTrue(lFilter.Matches(UTF8String('fileö.txt')), 'Prepared negated character set');
   Assert.IsFalse(lFilter.Matches(UTF8String('file9.txt')));
@@ -1883,6 +1884,61 @@ begin
     lRight := UTF8String(string(c.ToUpper));
     Assert.IsTrue(lComparer.Equals(lLeft, lRight));
     Assert.AreEqual(lComparer.GetHashCode(lLeft), lComparer.GetHashCode(lRight));
+  end;
+end;
+
+procedure TMaxLogicStrUtilsTests.FastComparer_DirectInstanceParityAndCrossWidthBoundaries;
+var
+  lOrd, lIC, lInstOrd, lInstIC: IEqualityComparer<string>;
+  lUOrd, lUIC, lInstUOrd, lInstUIC: IEqualityComparer<UTF8String>;
+  lInstTrue, lInstFalse: TFastCaseAwareComparer;
+  lSamples: TArray<string>;
+  lSample, lPrefix, s1, s2: string;
+  u1, u2: UTF8String;
+  lLen: Integer;
+begin
+  lOrd := TFastCaseAwareComparer.Ordinal;
+  lIC := TFastCaseAwareComparer.OrdinalIgnoreCase;
+  lUOrd := TFastCaseAwareComparer.OrdinalUtf8;
+  lUIC := TFastCaseAwareComparer.OrdinalIgnoreCaseUtf8;
+
+  lInstTrue := TFastCaseAwareComparer.Create(True);
+  lInstOrd := lInstTrue;
+  lInstUOrd := lInstTrue;
+  lInstFalse := TFastCaseAwareComparer.Create(False);
+  lInstIC := lInstFalse;
+  lInstUIC := lInstFalse;
+
+  // Cross-width UTF-8 mappings (ſ->S, ı->I, K->K, ȿ->Ȿ, µ->Μ), Latin-1, CJK, and ASCII
+  lSamples := ['a', 's', #$017F, #$0131, #$212A, #$023F, #$00B5, #$00FC, #$00DF, #$6771];
+  for lLen := 0 to 260 do
+  begin
+    if (lLen > 70) and ((lLen mod 17) <> 0) and (lLen < 188) then
+      Continue;
+    if (lLen > 200) and ((lLen mod 19) <> 0) then
+      Continue;
+    lPrefix := StringOfChar('a', lLen);
+    for lSample in lSamples do
+    begin
+      s1 := lPrefix + lSample + 'z';
+      s2 := UpperCase(lPrefix) + lSample[1].ToUpper + 'Z';
+      Assert.IsTrue(lIC.Equals(s1, s2));
+      Assert.AreEqual(lIC.GetHashCode(s1), lIC.GetHashCode(s2));
+      Assert.AreEqual(lIC.GetHashCode(s1), lInstIC.GetHashCode(s1));
+      Assert.AreEqual(lOrd.GetHashCode(s1), lInstOrd.GetHashCode(s1));
+      Assert.IsTrue(lInstIC.Equals(s1, s2));
+      Assert.AreEqual(s1 = s2, lInstOrd.Equals(s1, s2));
+
+      u1 := UTF8String(s1);
+      u2 := UTF8String(s2);
+      Assert.IsTrue(lUIC.Equals(u1, u2));
+      Assert.AreEqual(lUIC.GetHashCode(u1), lUIC.GetHashCode(u2));
+      Assert.AreEqual(lUIC.GetHashCode(u1), lInstUIC.GetHashCode(u1));
+      Assert.AreEqual(lUOrd.GetHashCode(u1), lInstUOrd.GetHashCode(u1));
+      Assert.IsTrue(lInstUIC.Equals(u1, u2));
+      Assert.AreEqual(u1 = u2, lInstUOrd.Equals(u1, u2));
+      Assert.IsFalse(lUIC.Equals(u1, u2 + UTF8String('!')));
+    end;
   end;
 end;
 

@@ -107,7 +107,9 @@ Global sections are supported (`aSection = ''`) and never emit headers on save. 
 
 ## Testing & benchmarks
 
-- Unit tests: `tests/unit/MaxLogic.RichIniFiles.Tests.pas` (registered in `tests/MaxLogic.Tests.dpr`). Run them via `./tests/build-tests.sh` followed by `./tests/MaxLogic.Tests.exe`.
+- Unit tests: `tests/unit/MaxLogic.RichIniFiles.Tests.pas` and `tests/unit/MaxLogic.RichIniFile.Utf8.Tests.pas` (registered in both `tests/MaxLogic.Tests.dpr` for Windows and `tests/MaxLogic.Linux.Tests.dpr` for Linux64).
+  - Windows: run `tests/build-tests.bat` followed by `tests/MaxLogic.Tests.exe`.
+  - Linux (WSL): run `./tests/build-and-run-linux-tests.sh` (set `CONFIG=Release` for Release, `DELPHI_VERSION=37.0` by default).
 - Benchmarks: `benchmarks/MaxLogic.RichIniBenchmark.dpr` compares `TRichIniFile`, `TMemIniFile`, and `TIniFile` across load/read/write/save workloads and multiple INI sizes (Tiny/Small/Medium/Large). Build with `./tests/build-delphi.sh benchmarks/MaxLogic.RichIniBenchmark.dproj` and run `benchmarks/Win32/MaxLogic.RichIniBenchmark.exe` (CLI: `--iterations=N`, `--warmup=N`).
 
 ## Performance notes (what the benchmark shows)
@@ -243,4 +245,10 @@ From `tests`, run the focused Win32 suites after a Release build:
 $env:MAXLOGIC_MADEXCEPT_AI = '1'
 .\MaxLogic.Tests.exe --run:MaxLogic.RichIniFiles.Tests.TRichIniFilesTests --exitbehavior:Continue --consolemode:Quiet
 .\MaxLogic.Tests.exe --run:MaxLogic.RichIniFile.Utf8.Tests.TRichIniUtf8Tests --exitbehavior:Continue --consolemode:Quiet
+```
+
+From WSL, build and run the Linux64 suite (both `TRichIniFilesTests` and `TRichIniUtf8Tests`):
+
+```bash
+CONFIG=Release ./tests/build-and-run-linux-tests.sh --consolemode:Quiet --exitbehavior:Continue
 ```

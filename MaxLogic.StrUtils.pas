@@ -459,15 +459,9 @@ begin
     {$ENDIF}
   end else begin
     // --- Case-Sensitive Matching ---
-    // Goal: Make the comparison respect case on ALL platforms.
-    {$IFDEF MSWINDOWS}
-    // On Windows, MatchesMask is case-insensitive, so we *must* use a fallback.
-    // Use our RegEx helper function for guaranteed case-sensitivity.
+    // System.Masks.MatchesMask is case-insensitive in Delphi RTL on both Windows and Linux,
+    // so we use our RegEx helper on all platforms for guaranteed case-sensitivity.
     Result := MatchesMaskCaseSensitive_RegEx(aValue, aPattern);
-    {$ELSE}
-    // On other platforms, MatchesMask is already case-sensitive. Use it directly.
-    Result := System.Masks.MatchesMask(aValue, aPattern);
-    {$ENDIF}
   end;
 end;
 
@@ -1309,7 +1303,7 @@ const
   cSwarByteBit5 = UInt64($DFDFDFDFDFDFDFDF);
   {$ENDIF}
 
-{$IF defined(CPUX64) or defined(CPUX86)}
+{$IF defined(MSWINDOWS) and (defined(CPUX64) or defined(CPUX86))}
 type
   TAesHashState = record
     S0: array[0..1] of UInt64;
@@ -4346,7 +4340,7 @@ type
     function GetHashCode(const aValue: UTF8String): Integer; reintroduce;
   end;
 
-  {$IF defined(CPUX64) or defined(CPUX86)}
+  {$IF defined(MSWINDOWS) and (defined(CPUX64) or defined(CPUX86))}
   TFastOrdinalStringComparerAes = class(TInterfacedObject, IEqualityComparer<string>)
   public
     function Equals(const aLeft, aRight: string): Boolean; reintroduce;
@@ -4436,7 +4430,7 @@ begin
   Result := TFastCaseAwareComparer.HashCaseInsensitiveUtf8(aValue);
 end;
 
-{$IF defined(CPUX64) or defined(CPUX86)}
+{$IF defined(MSWINDOWS) and (defined(CPUX64) or defined(CPUX86))}
 function TFastOrdinalStringComparerAes.Equals(const aLeft, aRight: string): Boolean;
 {$IFDEF CPUX64}
 asm
@@ -5056,7 +5050,7 @@ begin
     c := Char(i).ToUpper; //PALOFF we only cast 0..255 here
     FUpperAscii[i] := c;
     FUpperPages[0, i] := Ord(c);
-    {$IF defined(CPUX64) or defined(CPUX86)}
+    {$IF defined(MSWINDOWS) and (defined(CPUX64) or defined(CPUX86))}
     gUpperBmp[i] := Ord(c);
     {$ENDIF}
     if (i >= Ord('a')) and (i <= Ord('z')) then
@@ -5067,7 +5061,7 @@ begin
   end;
   FUpperPageIdx[0] := 0;
   FUpperBmpReady := 0;
-  {$IF defined(CPUX64) or defined(CPUX86)}
+  {$IF defined(MSWINDOWS) and (defined(CPUX64) or defined(CPUX86))}
   InitSimdConsts;
   DetectFastComparerCpu(gHasAesFast, gHasAvx2);
   if gHasAvx2 then
@@ -5134,7 +5128,7 @@ begin
           begin
             lUp := Char((p shl 8) or c).ToUpper;
             FUpperPages[lNextPage, c] := Ord(lUp);
-            {$IF defined(CPUX64) or defined(CPUX86)}
+            {$IF defined(MSWINDOWS) and (defined(CPUX64) or defined(CPUX86))}
             gUpperBmp[(p shl 8) or c] := Ord(lUp);
             {$ENDIF}
           end;
@@ -5142,14 +5136,14 @@ begin
           Inc(lNextPage);
         end else begin
           FUpperPageIdx[p] := -2;
-          {$IF defined(CPUX64) or defined(CPUX86)}
+          {$IF defined(MSWINDOWS) and (defined(CPUX64) or defined(CPUX86))}
           for c := 0 to 255 do
             gUpperBmp[(p shl 8) or c] := Ord(Char((p shl 8) or c).ToUpper);
           {$ENDIF}
         end;
       end else begin
         FUpperPageIdx[p] := -1;
-        {$IF defined(CPUX64) or defined(CPUX86)}
+        {$IF defined(MSWINDOWS) and (defined(CPUX64) or defined(CPUX86))}
         for c := 0 to 255 do
           gUpperBmp[(p shl 8) or c] := Word((p shl 8) or c);
         {$ENDIF}
@@ -5949,13 +5943,13 @@ function TFastCaseAwareComparer.Equals(const aLeft, aRight: string): Boolean;
 begin
   if FCaseSensitive then
   begin
-    {$IF defined(CPUX64) or defined(CPUX86)}
+    {$IF defined(MSWINDOWS) and (defined(CPUX64) or defined(CPUX86))}
     if gHasAesFast then
       Exit(FOrdinalComparer.Equals(aLeft, aRight));
     {$ENDIF}
     Exit(EqualsOrdinal(aLeft, aRight));
   end;
-  {$IF defined(CPUX64) or defined(CPUX86)}
+  {$IF defined(MSWINDOWS) and (defined(CPUX64) or defined(CPUX86))}
   if gHasAesFast then
     Exit(FOrdinalIgnoreCaseComparer.Equals(aLeft, aRight));
   {$ENDIF}
@@ -5966,13 +5960,13 @@ function TFastCaseAwareComparer.GetHashCode(const aValue: string): Integer;
 begin
   if FCaseSensitive then
   begin
-    {$IF defined(CPUX64) or defined(CPUX86)}
+    {$IF defined(MSWINDOWS) and (defined(CPUX64) or defined(CPUX86))}
     if gHasAesFast then
       Exit(FOrdinalComparer.GetHashCode(aValue));
     {$ENDIF}
     Exit(HashOrdinal(aValue));
   end;
-  {$IF defined(CPUX64) or defined(CPUX86)}
+  {$IF defined(MSWINDOWS) and (defined(CPUX64) or defined(CPUX86))}
   if gHasAesFast then
     Exit(FOrdinalIgnoreCaseComparer.GetHashCode(aValue));
   {$ENDIF}
@@ -6428,7 +6422,7 @@ begin
   aCur := p + n;
 end;
 
-{$IF defined(CPUX64) or defined(CPUX86)}
+{$IF defined(MSWINDOWS) and (defined(CPUX64) or defined(CPUX86))}
 procedure FoldWideRunToBuf(aSrc: PChar; aDst: PWord; aCount: NativeInt);
 {$IFDEF CPUX64}
 asm
@@ -8206,13 +8200,13 @@ function TFastCaseAwareComparer.Equals(const aLeft, aRight: UTF8String): Boolean
 begin
   if FCaseSensitive then
   begin
-    {$IF defined(CPUX64) or defined(CPUX86)}
+    {$IF defined(MSWINDOWS) and (defined(CPUX64) or defined(CPUX86))}
     if gHasAesFast then
       Exit(FOrdinalUtf8Comparer.Equals(aLeft, aRight));
     {$ENDIF}
     Exit(EqualsOrdinalUtf8(aLeft, aRight));
   end;
-  {$IF defined(CPUX64) or defined(CPUX86)}
+  {$IF defined(MSWINDOWS) and (defined(CPUX64) or defined(CPUX86))}
   if gHasAesFast then
     Exit(FOrdinalIgnoreCaseUtf8Comparer.Equals(aLeft, aRight));
   {$ENDIF}
@@ -8223,13 +8217,13 @@ function TFastCaseAwareComparer.GetHashCode(const aValue: UTF8String): Integer;
 begin
   if FCaseSensitive then
   begin
-    {$IF defined(CPUX64) or defined(CPUX86)}
+    {$IF defined(MSWINDOWS) and (defined(CPUX64) or defined(CPUX86))}
     if gHasAesFast then
       Exit(FOrdinalUtf8Comparer.GetHashCode(aValue));
     {$ENDIF}
     Exit(HashOrdinalUtf8(aValue));
   end;
-  {$IF defined(CPUX64) or defined(CPUX86)}
+  {$IF defined(MSWINDOWS) and (defined(CPUX64) or defined(CPUX86))}
   if gHasAesFast then
     Exit(FOrdinalIgnoreCaseUtf8Comparer.GetHashCode(aValue));
   {$ENDIF}

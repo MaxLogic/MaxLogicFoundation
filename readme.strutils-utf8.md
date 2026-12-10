@@ -60,7 +60,7 @@ Median elapsed time fell by 14.3% vs the original conversion baseline (and down 
 
 Implementation highlights:
 
-- **Runtime CPU dispatch:** `CPUID`/`XGETBV` detection runs once in the class constructor and selects specialized AVX2 + AES-NI + SSE4.2 (`CRC32`) implementations, SSE4.2 + AES-NI implementations, or a portable pure-Pascal SWAR fallback on older or non-x86 CPUs.
+- **Runtime CPU dispatch:** On Windows x86/x64, `CPUID`/`XGETBV` detection runs once in the class constructor and selects specialized AVX2 + AES-NI + SSE4.2 (`CRC32`) implementations, SSE4.2 + AES-NI implementations, or a portable pure-Pascal SWAR fallback on older CPUs. On Linux64 (Delphi's LLVM compiler) and non-x86 targets, the unit automatically uses our portable 64-bit SWAR and compact BMP uppercase table path with identical semantics and zero heap allocations.
 - **Hardware-accelerated hashing & equality:** Uses 4-lane `AESENC` (`> 64 B`), 2-lane (`33..64 B`), 1-lane (`16..32 B`), and hardware `CRC32` (`1..15 B`), paired with branchless AVX2/SSE2 ASCII case-folding and equality (`vpaddw`/`vpcmpgtw` for UTF-16, `vpaddb`/`vpcmpgtb` for UTF-8).
 - **Zero-allocation Unicode fallback:** Non-ASCII inputs fall back to a lazily initialized static-BSS BMP uppercase table (`gUpperBmp`) and a 128-byte sliding ring buffer for arbitrarily long UTF-8 inputs, keeping heap allocations at zero.
 
@@ -74,4 +74,13 @@ Measured on Windows with Delphi 37.0 Release (`FullBench`, median of 7 runs, 204
 | UTF-8 IgnoreCase Hash (med 25B / long 248B) | **9.6× / 12.1×** | **14.4× / 27.1×** |
 | UTF-8 IgnoreCase Equals (med 25B / long 248B) | **12.1× / 22.0×** | **18.7× / 99.0×** |
 
-In the built-in DUnitX `FastComparer_Performance*` benchmarks (Win32 Release, 200k keys), `TFastCaseAwareComparer.OrdinalIgnoreCase` runs **~24× faster** than `TIStringComparer.Ordinal` and `TFastCaseAwareComparer.Ordinal` runs **~8.6× faster** than `TStringComparer.Ordinal`.
+In the built-in DUnitX `FastComparer_Performance*` benchmarks (200k keys):
+- **Win32 Release:** `TFastCaseAwareComparer.OrdinalIgnoreCase` runs **~23×–24× faster** than `TIStringComparer.Ordinal` and `TFastCaseAwareComparer.Ordinal` runs **~8.6× faster** than `TStringComparer.Ordinal`.
+- **Linux64 Release (WSL):** `TFastCaseAwareComparer.OrdinalIgnoreCase` runs **~16.8× faster** than `TIStringComparer.Ordinal` and `TFastCaseAwareComparer.Ordinal` runs **~4.0× faster** than `TStringComparer.Ordinal`.
+
+To build and run the Linux64 tests in WSL (`tests/MaxLogic.Linux.Tests.dproj`, covering `MaxLogic.StrUtils.Tests`, `MaxLogic.RichIniFiles.Tests`, `MaxLogic.RichIniFile.Utf8.Tests`, and `MaxLogic.DotEnv.Tests`):
+
+```bash
+CONFIG=Debug ./tests/build-and-run-linux-tests.sh --consolemode:Quiet --exitbehavior:Continue
+CONFIG=Release ./tests/build-and-run-linux-tests.sh --consolemode:Quiet --exitbehavior:Continue
+```
