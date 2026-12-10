@@ -240,7 +240,9 @@ begin
   lSettings.ShowCpuRegisters := False;
   lSettings.ShowStackDump := False;
   lSettings.ShowDisAsm := False;
-  lSettings.HideUglyItems := True;
+  // Keep frames without line numbers (RTL, VCL, third-party): the frames between our code and the
+  // failing RTL call often explain the crash (for example a VCL list freeing an entry twice).
+  lSettings.HideUglyItems := False;
   lSettings.ShowRelativeAddrs := False;
   lSettings.ShowRelativeLines := True;
   lSettings.ScreenShotDepth := 0;
