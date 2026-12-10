@@ -702,6 +702,9 @@ var
   lKeepPlacement: Boolean;
   lFrame: TSize;
   lWasInside: Boolean;
+  lOldClient: TSize;
+  lFlags: TScalingFlags;
+  lScaleWidth, lScaleHeight: Boolean;
 begin
   lOldPpi := aForm.PixelsPerInch;
   if lOldPpi = aNewPpi then
@@ -723,12 +726,43 @@ begin
     lFrame := FrameSize(aForm);
   end;
   lWasInside := (aForm.Parent = nil) and IsInsideWorkArea(aForm);
+  lOldClient := TSize.Create(aForm.ClientWidth, aForm.ClientHeight);
+  // TCustomForm.ScaleForPPIRect resizes through the client size stored while
+  // reading the DFM (sfWidth/sfHeight) or, without those flags, only when the
+  // client size is what the form stores (no AutoScroll, no scroll range). A
+  // CreateNew form keeps sfWidth/sfHeight without a stored size (0), so the
+  // VCL scales its controls but not the window.
+  lFlags := TControlAccess(aForm).ScalingFlags;
+  if [sfWidth, sfHeight] * lFlags <> [] then
+  begin
+    lScaleWidth := sfWidth in lFlags;
+    lScaleHeight := sfHeight in lFlags;
+  end
+  else
+  begin
+    lScaleWidth := TCustomFormAccess(aForm).AutoScroll
+      or (TCustomFormAccess(aForm).HorzScrollBar.Range <> 0)
+      or (TCustomFormAccess(aForm).VertScrollBar.Range <> 0);
+    lScaleHeight := lScaleWidth;
+  end;
 
   if aNotify and fNotifyAsDpiChange then
     TCustomFormAccess(aForm).DoBeforeMonitorDpiChanged(lOldPpi, aNewPpi);
   RecordFontBase(aForm);
   aForm.ScaleForPPI(aNewPpi);
   ApplyFontBase(aForm);
+
+  // On a monitor DPI change Windows passes the new window rectangle for such
+  // forms; for the zoom we scale the client size the VCL left alone (CreateMessageDialog,
+  // for example). The anchor origins are already scaled, so anchored controls
+  // do not move twice.
+  if not lKeepPlacement and (aForm.Parent = nil) then
+  begin
+    if lScaleWidth and (lOldClient.cx > 0) then
+      aForm.ClientWidth := MulDiv(lOldClient.cx, aNewPpi, lOldPpi);
+    if lScaleHeight and (lOldClient.cy > 0) then
+      aForm.ClientHeight := MulDiv(lOldClient.cy, aNewPpi, lOldPpi);
+  end;
 
   if lKeepPlacement then
   begin

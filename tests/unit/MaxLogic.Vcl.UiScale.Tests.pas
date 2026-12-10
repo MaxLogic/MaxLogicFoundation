@@ -62,6 +62,10 @@ type
     procedure FormShownFiresForFormEmbeddedBeforeEnable;
     [Test]
     procedure DisableFromOnShowIsSafe;
+    [Test]
+    procedure MessageDialogShownUnderZoomFitsItsText;
+    [Test]
+    procedure AutoScrollFormSizeFollowsZoom;
   end;
 
 implementation
@@ -69,7 +73,7 @@ implementation
 uses
   System.SysUtils, System.Types,
   Winapi.Messages, Winapi.Windows,
-  Vcl.Controls, Vcl.Graphics, Vcl.ImageCollection,
+  Vcl.Controls, Vcl.Dialogs, Vcl.Graphics, Vcl.ImageCollection,
   MaxLogic.Vcl.UiScale;
 
 type
@@ -537,6 +541,56 @@ begin
   Assert.AreEqual(MulDiv(24, lChild.PixelsPerInch, 96), lImages.Height, 'image height');
   Assert.AreEqual(MulDiv(30, lChild.PixelsPerInch, 96), lBar.ButtonHeight, 'button height');
   Assert.AreEqual(MulDiv(31, lChild.PixelsPerInch, 96), lBar.ButtonWidth, 'button width');
+end;
+
+procedure TUiScaleManagerTests.MessageDialogShownUnderZoomFitsItsText;
+const
+  cText = 'Die gesetzlichen Grundlagen haben sich geaendert. Die Vertraege muessen aktualisiert werden.';
+var
+  lDialog: TForm;
+  lText, lButton: TControl;
+begin
+  // CreateMessageDialog lays the box out at the active form's CurrentPPI, which
+  // is the monitor DPI and ignores the zoom; the manager zooms the box when it
+  // is shown. A CreateNew form keeps sfWidth/sfHeight without a stored client
+  // size, so ScaleForPPI scales its controls but not the box itself. Text and
+  // button must stay inside the zoomed client area.
+  Manager.UserZoom := 150;
+  lDialog := CreateMessageDialog(cText, mtInformation, [mbOK]);
+  fForms.Add(lDialog);
+  lDialog.Position := poDesigned;
+  lDialog.Show;
+  Application.ProcessMessages;
+
+  lText := lDialog.FindComponent('Message') as TControl;
+  lButton := lDialog.FindComponent('OK') as TControl;
+  Assert.AreEqual(MulDiv(TUiScaleManager.PhysicalPpi(lDialog), 150, 100), lDialog.PixelsPerInch, 'dialog PPI');
+  Assert.IsTrue(lText.BoundsRect.Right <= lDialog.ClientWidth,
+    Format('text right %d, client width %d', [lText.BoundsRect.Right, lDialog.ClientWidth]));
+  Assert.IsTrue(lButton.BoundsRect.Right <= lDialog.ClientWidth,
+    Format('button right %d, client width %d', [lButton.BoundsRect.Right, lDialog.ClientWidth]));
+  Assert.IsTrue(lButton.BoundsRect.Bottom <= lDialog.ClientHeight,
+    Format('button bottom %d, client height %d', [lButton.BoundsRect.Bottom, lDialog.ClientHeight]));
+end;
+
+procedure TUiScaleManagerTests.AutoScrollFormSizeFollowsZoom;
+var
+  lForm: TForm;
+  lBefore: TSize;
+begin
+  // A DFM form with AutoScroll = True stores Width/Height, not the client
+  // size, so ScaleForPPI keeps its window size; the zoom must still grow it.
+  lForm := NewForm(400);
+  TControlAccess(lForm).ScalingFlags := []; // as after loading a DFM
+  lForm.AutoScroll := True;
+  lForm.Show;
+  Application.ProcessMessages;
+  lBefore := TSize.Create(lForm.ClientWidth, lForm.ClientHeight);
+
+  Manager.UserZoom := 150;
+
+  Assert.AreEqual(MulDiv(lBefore.cx, 150, 100), lForm.ClientWidth, 'client width at 150 %');
+  Assert.AreEqual(MulDiv(lBefore.cy, 150, 100), lForm.ClientHeight, 'client height at 150 %');
 end;
 
 initialization
