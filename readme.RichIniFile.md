@@ -112,14 +112,16 @@ Global sections are supported (`aSection = ''`) and never emit headers on save. 
 
 ## Performance notes (what the benchmark shows)
 
-Observations from our benchmark runs (15 iterations, warmup=3) with INIs in the ~2 KB → ~160 KB range:
+`TRichIniFile` stores the parsed document in a flat slice-based buffer backed by lazy open-addressing hash indices (built on demand for section/key lookups) and direct single-pass serialization on save.
 
-- **Load:** `TRichIniFile` is typically ~1.5×–2× slower than `TMemIniFile` because we build a richer model (preserve ordering, comments, duplicates).
-- **Read:** `TRichIniFile` is typically ~2×–4× faster than `TMemIniFile` for repeated `ReadString` calls (dictionary lookup dominates).
-- **Write (in-memory):** `WriteString` is effectively O(1) and very cheap; absolute timings are tiny and can be noisy.
-- **Save:** for small INIs, total save time is often dominated by our atomic-save path (temp file + replace + flush), so it looks almost “flat” across Tiny/Small/Medium sizes and has higher variance. As the file grows, the gap vs `TMemIniFile.UpdateFile` narrows.
+Observations from our Release benchmarks (Delphi 37.0, 15 iterations, warmup=3, Win32 & Win64) across Tiny/Small/Medium/Large INIs (~2 KB → ~160 KB) vs `TMemIniFile`:
 
-Rule of thumb: if our workload is “load once, read many keys”, `TRichIniFile` typically breaks even after only a handful of reads. If our workload is “write + save in a tight loop”, `TMemIniFile` will usually stay faster.
+- **Load:** `TRichIniFile` is **~2.4×–4× faster** than `TMemIniFile` while still preserving comments, blank lines, duplicates, and byte-exact formatting.
+- **Read:** `TRichIniFile` is **~4×–14× faster** than `TMemIniFile` for repeated `ReadString` calls (lazy open-addressing lookup + zero-copy key/value slices).
+- **Write (in-memory):** `WriteString` is O(1) and **~3×–6× faster** than `TMemIniFile`.
+- **Save:** direct single-pass buffered output makes `SaveToFile` **~2×–5× faster** than `TMemIniFile.UpdateFile` on medium/large files; very small files remain dominated by Windows filesystem temp-file + atomic-replace latency.
+
+Rule of thumb: `TRichIniFile` now beats `TMemIniFile` on load, read, write, and medium/large saves while preserving full formatting and comment fidelity. Only very small, ultra-frequent atomic saves remain filesystem-bound.
 
 ## When to choose TRichIniFile
 

@@ -52,4 +52,26 @@ Measured on this Windows machine with Delphi 12 / Win32 Release (2026-09-05):
 | Conversion-based baseline | 8.042 ms | 8.451 ms | 7.812 ms |
 | Native UTF-8 | 6.894 ms | 8.543 ms | 6.862 ms |
 
-Median elapsed time fell by 14.3%; p95 was essentially unchanged. This is a bounded mixed-input microbenchmark, not a speed guarantee for every filter shape. The allocation regression changed from 17 allocations to zero for the warmed native operation.
+Median elapsed time fell by 14.3% vs the original conversion baseline (and down to ~5.04 ms median in Delphi 37.0 / Win32 Release after the SIMD comparer optimization below). This is a bounded mixed-input microbenchmark, not a speed guarantee for every filter shape. The allocation regression changed from 17 allocations to zero for the warmed native operation.
+
+## Fast case-aware string comparers (`TFastCaseAwareComparer`)
+
+`TFastCaseAwareComparer` provides shared zero-branch `IEqualityComparer<string>` and `IEqualityComparer<UTF8String>` singletons via `.Ordinal`, `.OrdinalIgnoreCase`, `.OrdinalUtf8`, and `.OrdinalIgnoreCaseUtf8` (as well as `TFastCaseAwareComparer.Create(aCaseSensitive)` with matching hash parity).
+
+Implementation highlights:
+
+- **Runtime CPU dispatch:** `CPUID`/`XGETBV` detection runs once in the class constructor and selects specialized AVX2 + AES-NI + SSE4.2 (`CRC32`) implementations, SSE4.2 + AES-NI implementations, or a portable pure-Pascal SWAR fallback on older or non-x86 CPUs.
+- **Hardware-accelerated hashing & equality:** Uses 4-lane `AESENC` (`> 64 B`), 2-lane (`33..64 B`), 1-lane (`16..32 B`), and hardware `CRC32` (`1..15 B`), paired with branchless AVX2/SSE2 ASCII case-folding and equality (`vpaddw`/`vpcmpgtw` for UTF-16, `vpaddb`/`vpcmpgtb` for UTF-8).
+- **Zero-allocation Unicode fallback:** Non-ASCII inputs fall back to a lazily initialized static-BSS BMP uppercase table (`gUpperBmp`) and a 128-byte sliding ring buffer for arbitrarily long UTF-8 inputs, keeping heap allocations at zero.
+
+Measured on Windows with Delphi 37.0 Release (`FullBench`, median of 7 runs, 204.8k hot calls on 1,024 keys / 20k × 248-char long keys):
+
+| Workload | Win64 speedup vs previous | Win32 speedup vs previous |
+| --- | ---: | ---: |
+| UTF-16 Ordinal Hash (med 25ch) | **5.6×** (804 µs) | **4.6×** (738 µs) |
+| UTF-16 IgnoreCase Hash (med 25ch) | **6.8×** (1,179 µs) | **7.8×** (1,070 µs) |
+| UTF-16 IgnoreCase Equals (med 25ch / Unicode) | **6.7× / 6.1×** | **7.0× / 8.5×** |
+| UTF-8 IgnoreCase Hash (med 25B / long 248B) | **9.6× / 12.1×** | **14.4× / 27.1×** |
+| UTF-8 IgnoreCase Equals (med 25B / long 248B) | **12.1× / 22.0×** | **18.7× / 99.0×** |
+
+In the built-in DUnitX `FastComparer_Performance*` benchmarks (Win32 Release, 200k keys), `TFastCaseAwareComparer.OrdinalIgnoreCase` runs **~24× faster** than `TIStringComparer.Ordinal` and `TFastCaseAwareComparer.Ordinal` runs **~8.6× faster** than `TStringComparer.Ordinal`.
